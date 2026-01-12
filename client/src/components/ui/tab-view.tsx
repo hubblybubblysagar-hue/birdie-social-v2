@@ -33,7 +33,7 @@ export function TabView({ tabs, children }: TabViewProps) {
           ))}
         </div>
       </div>
-      
+
       <div className="flex-1 overflow-y-auto">
         {tabs.map((tab, index) => (
           <div

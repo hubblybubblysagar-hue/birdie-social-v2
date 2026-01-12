@@ -1,0 +1,337 @@
+Birdie Social V2 – Code Guide
+
+Purpose
+- High-level reference of what each major file/module does so we can quickly orient and cross-reference during future work.
+- Updated with enhanced understanding of architecture, data flow, and recent features.
+
+How to read this
+- Grouped by area: Server, Client (entry/routing), Client (hooks/lib), Pages, UI Components, Shared Schema, Build/Config.
+- Paths are relative to repo root.
+- Architecture: Golf-focused dating/social platform with swipe mechanics, matching, messaging, tee time scheduling, and social feed.
+
+====================================================================
+SERVER
+====================================================================
+server/index.ts
+- Express app bootstrap with enhanced file upload support (100MB limit for photos/videos).
+- Comprehensive request logging middleware with size tracking and response monitoring.
+- Binds to 0.0.0.0:5000 for mobile device access on same network.
+- Calls registerRoutes() to attach all API endpoints with Zod validation.
+- Adds global error handler (returns JSON {message}).
+- In dev: wires up Vite middleware via setupVite() with HMR. In prod: serves static build via serveStatic().
+
+server/routes.ts
+- Main REST API endpoints with comprehensive Zod schema validation; relies on in-memory storage via storage.
+- Hooks up auth via setupAuth(app) with Passport.js session management.
+- Profile Management:
+  - GET /api/profile – current user profile (404 if not created)
+  - POST /api/profile – create profile (once per user, prevents duplicates)
+  - PUT /api/profile – update profile with validation
+- User Management:
+  - PUT /api/user – update core user attributes (name, bio, demographics, etc.)
+- Swiping & Matching System:
+  - GET /api/profiles – list profiles to swipe on (excludes already swiped, self, and adds mock distance)
+  - POST /api/swipe – record left/right swipe; on right swipe, detects reciprocal matches and creates Match records
+  - GET /api/matches – list matches with embedded other user data for chat access
+- Real-time Messaging:
+  - GET /api/matches/:matchId/messages – list messages for a match (access-controlled by match membership)
+  - POST /api/matches/:matchId/messages – create message with automatic receiver ID determination
+- Golf Course Integration:
+  - GET /api/courses – list seeded demo courses with ratings, pricing, locations
+  - GET /api/courses/:id – detailed course information
+- Tee Time Scheduling:
+  - GET /api/tee-times – list upcoming tee times relevant to user with course info populated
+  - POST /api/tee-times – create tee time with course selection and date validation
+- Social Feed:
+  - GET /api/posts – list posts with user and optional course info populated
+  - GET /api/users/:userId/posts – list a user's posts for profile viewing
+  - POST /api/posts – create post with optional course, score, and date metadata
+
+server/auth.ts
+- Session + Passport local strategy with scrypt password hashing and timing-safe comparison.
+- Session stored in MemoryStore (non-persistent, good for demo). Includes trust proxy for mobile.
+- Password security: 16-byte salt + scrypt hashing with 64-byte output.
+- Routes handle full auth lifecycle:
+  - POST /api/register – create user with hashed password, auto-login on success
+  - POST /api/login – local auth with username/password, sets session
+  - POST /api/logout – destroy session and clear auth state
+  - GET /api/user – returns current user (401 if not authenticated) - used by React Query
+  - GET /api/check-auth – simple auth check endpoint
+
+server/storage.ts
+- In-memory data layer (MemStorage) implementing IStorage interface - designed for demo/MVP.
+- Holds users, profiles, courses, matches, swipes, messages, teeTimes, posts as Map objects.
+- Seeds demo golf courses on initialization for tee time functionality.
+- Implements sophisticated matching logic: createSwipe(), checkForMatch(), getProfilesForSwiping().
+- Match detection: When user A swipes right on user B, checks if user B previously swiped right on user A.
+- Exports singleton storage instance for app-wide use.
+
+server/vite.ts
+- Development middleware and static serving helpers.
+- setupVite(): attaches Vite middleware in middleware mode with HMR hooked to Express server.
+- serveStatic(): serves built client from dist/public with SPA fallback to index.html.
+
+====================================================================
+CLIENT – ENTRY & ROUTING
+====================================================================
+client/src/main.tsx
+- React 18 root mounting for <App /> component with Tailwind CSS imports.
+
+client/src/App.tsx
+- Top-level provider architecture: QueryClientProvider wraps AuthProvider for state management hierarchy.
+- Router: wouter-based <Switch>/<Route> with ProtectedRoute wrapper for authentication gating.
+- Smart routing logic: Redirects root "/" to OnboardingPage until user completes profile setup (checks for profile existence via React Query).
+- Route structure: /auth (public), /onboarding (protected), / (protected - redirects based on onboarding status), /matches, /tee-times, /feed, /profile, /premium, and NotFound fallback.
+- Global toast notifications via Toaster component.
+
+client/src/lib/protected-route.tsx
+- Authentication guard wrapper around Route components using useAuth() hook.
+- Loading states: Shows spinner during auth checks; redirects to /auth if unauthenticated; renders protected content when authorized.
+- Prevents unauthorized access to private routes while maintaining loading UX.
+
+====================================================================
+CLIENT – HOOKS & LIB
+====================================================================
+client/src/hooks/use-auth.tsx
+- Auth context provider with React Query integration - treats /api/user as single source of truth.
+- Exposes auth state: user object, isLoading, error, plus mutation functions for login/register/logout.
+- Mutation success handlers: Update /api/user cache and trigger toast notifications.
+- Login/register mutations handle form submissions and auth state transitions.
+
+client/src/hooks/use-mobile.tsx
+- Responsive design hook: useIsMobile() returns boolean based on 768px breakpoint using matchMedia API.
+- Enables conditional rendering and behavior for mobile vs desktop experiences.
+
+client/src/hooks/use-toast.ts
+- Toast notification system (shadcn/ui pattern) with programmatic toast() API and useToast() hook.
+- Manages toast queue, positioning, and dismissal with smooth animations.
+
+client/src/lib/queryClient.ts
+- HTTP utilities: apiRequest() wrapper (throws on non-2xx responses) and getQueryFn() (handles 401 by returning null).
+- QueryClient configuration: Optimized for SPA (no refetch-on-focus, infinite staleTime, disabled retries).
+- Global error handling and consistent API communication layer.
+
+client/src/lib/utils.ts
+- Utility functions: cn() for Tailwind CSS class merging using clsx + tailwind-merge.
+- Ensures proper Tailwind class precedence and conditional styling.
+
+client/src/types/index.ts
+- Extended type definitions for UI layer: MatchWithUser, MessageWithUser, TeeTimeWithCourse, PostWithUserAndCourse.
+- Bridges server schema types with client-side data enrichment (populated relationships).
+
+====================================================================
+CLIENT – PAGES
+====================================================================
+client/src/pages/auth-page.tsx
+- Combined authentication UI with tabs for Sign in / Sign up using react-hook-form + Zod validation.
+- Login form: username/password fields with useAuth() loginMutation.
+- Register form: username, fullName, password, confirmPassword with validation.
+- Auto-redirects to home if already authenticated; shows loading states during auth operations.
+
+client/src/pages/onboarding-page.tsx
+- Multi-step profile creation flow collecting golf-focused user details.
+- Form sections: Basic info (age, bio), Golf skills (handicap, skill level), Preferences (courses, availability, distance).
+- Submission flow: PUT /api/user for core fields, then POST /api/profile for preferences, then redirect to "/".
+- Uses React Hook Form with comprehensive validation and progress indication.
+
+client/src/pages/home-page.tsx
+- Core swipe interface - fetches /api/profiles and renders SwipeCard stack with gesture/touch support.
+- Swipe mechanics: Left/right gestures or buttons trigger POST /api/swipe; right swipes check for matches.
+- Match detection: On successful match, displays MatchNotification modal with celebration UX.
+- Profile stack management: Removes swiped cards, loads more profiles as needed.
+
+client/src/pages/matches-page.tsx
+- Match management with list view and integrated chat functionality.
+- Fetches /api/matches with embedded user data; displays match grid with last messages and unread counts.
+- Chat overlay: Fetches /api/matches/:id/messages; posts new messages; real-time message updates.
+- Quick actions: Navigate to tee time scheduling, view profiles, start conversations.
+
+client/src/pages/tee-times-page.tsx
+- Golf scheduling interface with course selection and tee time management.
+- Course autocomplete: Fetches /api/courses for dropdown with ratings and pricing.
+- Tee time creation: POST /api/tee-times with course selection, date/time, player count.
+- Lists upcoming tee times with course details and edit/delete actions.
+
+client/src/pages/feed-page.tsx
+- Social golf feed displaying posts with user and course information.
+- Post creation modal: Optional course selection, score entry, date, photo uploads.
+- Posts via POST /api/posts; feed fetches /api/posts with populated user/course data.
+- Engagement features: Like/comment on posts, follow users, discover courses.
+
+client/src/pages/profile-page.tsx
+- User profile dashboard with stats, posts, and account management.
+- Fetches /api/profile and /api/users/:userId/posts for personal data.
+- Displays: Golf stats (handicap, rounds played), favorite courses, recent posts, achievements.
+- Account actions: Edit profile, logout, view premium features.
+
+client/src/pages/premium-page.tsx
+- Premium subscription marketing with feature comparison and plan selection.
+- Displays premium benefits: Unlimited swipes, advanced filters, priority matching, etc.
+- Plan selector UI with pricing; actions currently show toast notifications (MVP implementation).
+- Placeholder for future Stripe/payment integration.
+
+client/src/pages/not-found.tsx
+- 404 error page with golf-themed messaging and navigation back to valid routes.
+- Simple card layout prompting users to check navigation or contact support.
+
+====================================================================
+CLIENT – UI COMPONENTS (selected)
+====================================================================
+client/src/components/ui/app-header.tsx
+- Fixed top navigation header with Birdie Social branding, home navigation, and notification badge.
+- Responsive design with mobile-optimized spacing and touch targets.
+
+client/src/components/ui/bottom-nav.tsx
+- Fixed bottom tab navigation with 5 main sections: Home (swipe), Matches, Tee Times, Feed, Profile.
+- Active state highlighting and smooth transitions; uses React Router navigation.
+
+client/src/components/ui/swipe-card.tsx
+- Core interaction component: Touch/gesture-enabled profile cards with physics-based animations.
+- Gesture handling: Pan gestures with velocity tracking, threshold-based swipe detection.
+- Visual feedback: Rotation, scaling, and overlay indicators (heart/X) during swipe gestures.
+- Dual action: Calls onSwipe callback AND posts to /api/swipe for server-side recording.
+- Profile display: Photos, bio, golf stats, distance indicator, action buttons.
+
+client/src/components/ui/match-notification.tsx
+- Celebration modal triggered on successful matches with confetti-style animations.
+- Displays matched user's profile with "Keep Swiping" and "Send Message" actions.
+- Smooth enter/exit animations with match confirmation messaging.
+
+client/src/components/ui/tab-view.tsx
+- Flexible tab container used by Matches page for switching between match list and chat views.
+- Maintains tab state and provides smooth transitions between different content areas.
+
+client/src/components/ui/match-card.tsx & match-grid.tsx
+- Match list components displaying conversation previews with last message, unread counts, and user avatars.
+- Grid layout with skeleton loading states, empty states, and pull-to-refresh functionality.
+- Touch interactions for opening chats or navigating to profile details.
+
+client/src/components/ui/multi-photo-upload.tsx
+- Advanced photo upload component supporting up to 6 images with compression and base64 encoding.
+- Canvas-based image compression (max 800px, quality optimization for file size).
+- Drag & drop interface, file validation, progress indicators, and photo management (add/remove/reorder).
+
+client/src/components/ui/profile-detail-sheet.tsx
+- Full-profile modal sheet displaying comprehensive user information, photos, golf stats, and preferences.
+- Swipe-through photo gallery, bio display, and action buttons for messaging or matching.
+
+client/src/components/ui/action-bar.tsx & deck-progress.tsx
+- Swipe interface helpers: Action bar with heart/X buttons; progress indicator showing deck position.
+- Provides alternative to gesture-based swiping for users preferring button interactions.
+
+client/src/components/ui/* (others)
+- Comprehensive shadcn/ui + Radix UI component library: buttons, inputs, dialogs, sheets, select, toaster, form controls, etc.
+- Consistent design system with Tailwind CSS, dark/light theme support, and accessibility features.
+
+====================================================================
+SHARED SCHEMA
+====================================================================
+shared/schema.ts
+- Drizzle ORM table definitions with PostgreSQL types and relationships:
+  - users: Core user accounts with profile fields, multiple photos, golf stats (handicap, skill level)
+  - profiles: Extended preferences (preferred courses, availability, distance radius)
+  - courses: Golf course database with ratings, pricing, locations for tee time integration
+  - matches: Bidirectional user connections with status tracking (active/inactive)
+  - swipes: Swipe history tracking (left/right) for match algorithm
+  - messages: Chat messages with sender/receiver tracking per match
+  - teeTimes: Golf scheduling with course relationships and player management
+  - posts: Social feed content with optional course/score metadata
+- Zod schemas for insert/update validation with type inference for TypeScript.
+- Used across server (API validation/storage) and client (type definitions) for consistency.
+
+====================================================================
+BUILD / CONFIG
+====================================================================
+package.json
+- Monorepo scripts with single-command development: "dev" runs both API and client via tsx + Vite middleware.
+- Build pipeline: "build" compiles client to dist/public and bundles server with esbuild.
+- Production: "start" serves optimized bundles; "check" runs TypeScript validation.
+- Database: "db:push" applies Drizzle migrations (requires DATABASE_URL for PostgreSQL).
+- Dependencies: Full-stack ecosystem - Express/Passport (auth), React/Wouter (routing), TanStack Query (state), Drizzle (ORM), Radix/shadcn (UI), Tailwind (styling).
+
+vite.config.ts
+- React plugin + development error overlay + Replit Cartographer (when applicable).
+- Path aliases: "@" -> client/src, "@shared" -> shared, "@assets" -> attached_assets.
+- Client-focused: root at client/, builds to dist/public for Express static serving.
+
+tailwind.config.ts
+- Tailwind CSS configuration with custom theme tokens, animations, and typography plugin.
+- Content scanning: client/index.html and client/src/**/* for comprehensive coverage.
+- Responsive breakpoints and golf-themed color scheme.
+
+tsconfig.json
+- Monorepo TypeScript configuration covering client/, shared/, server/ directories.
+- Strict mode enabled with path aliases for clean imports.
+- Excludes mobile/ (separate React Native setup) and test files.
+
+drizzle.config.ts
+- Drizzle ORM configuration pointing to shared/schema.ts table definitions.
+- Environment-based database connection (DATABASE_URL) for PostgreSQL in production.
+- Migration setup for evolving database schema across deployments.
+
+====================================================================
+CHAT SYSTEM & STATE MANAGEMENT
+====================================================================
+client/src/stores/chatStore.ts
+- React state management for chat functionality (not using external state libs for simplicity).
+- Mock data layer: getMockProfiles(), createMockMatch(), listMatches(), sendMessage() - simulates real chat API.
+- State: matches list, messages by match ID, active chat, unread counts, loading states.
+- Functions: loadMatches(), openConversation(), sendMessage(), simulateAutoReply() for testing.
+- Integrates with React Query for server state when real API is available.
+
+client/src/types/chat.ts
+- Chat-specific type definitions: PublicProfile, Match, Message interfaces.
+- PublicProfile: Sanitized user data for chat (id, name, photos, bio, golf stats, distance).
+- Match: Conversation metadata with user IDs, timestamps, unread counts.
+- Message: Individual messages with sender, body, timestamps, delivery status.
+
+client/src/mocks/chat.mock.ts
+- Mock chat data and functions for development/testing before real WebSocket implementation.
+- Simulated user profiles, match creation, message threading, and auto-reply functionality.
+- Helps develop chat UI/UX without backend WebSocket infrastructure.
+
+====================================================================
+MOBILE IMPLEMENTATION
+====================================================================
+mobile/App.tsx
+- React Native WebView wrapper that loads the web app for mobile deployment.
+- Dynamic server URL detection: Uses Expo Constants to find development server IP.
+- Network-aware: Binds to 0.0.0.0:5000 for cross-device access on same WiFi network.
+- Error handling: Connection failure UI with setup instructions for IP configuration.
+- Loading states: ActivityIndicator during WebView initialization.
+
+mobile/package.json & mobile/app.json
+- Expo-based React Native configuration with WebView dependency.
+- Build scripts and Expo configuration for iOS/Android deployment.
+- Separate mobile package management from main web application.
+
+====================================================================
+CURRENT STATUS & FUTURE WORK
+====================================================================
+✅ COMPLETED FEATURES:
+- Full swipe dating mechanics with gesture recognition and match detection
+- Comprehensive chat system with mock data and message threading
+- Multi-photo upload with compression and management (up to 6 photos)
+- Golf course integration with tee time scheduling
+- Social feed with posts, user profiles, and course tagging
+- Mobile WebView implementation for iOS/Android deployment
+- Responsive UI with shadcn/ui components and Tailwind styling
+- Authentication system with session management and protected routes
+- In-memory storage layer (MVP-ready) with Drizzle ORM schema
+
+🔄 RECENTLY IMPLEMENTED:
+- Enhanced server with large file upload support (100MB) and request logging
+- Match grid UI with conversation previews and unread indicators
+- Profile detail sheets with photo galleries and comprehensive user info
+- Swipe deck progress indicators and action button alternatives
+- Mobile network-aware server binding (0.0.0.0:5000)
+
+📋 REMAINING GAPS FOR PRODUCTION:
+- Persistent storage: Replace in-memory with PostgreSQL via Drizzle migrations
+- Real-time messaging: Implement WebSocket connections for live chat
+- Image storage: Add cloud storage (AWS S3, Cloudinary) for profile photos
+- Geolocation: Real distance calculations and proximity-based matching
+- Social auth: OAuth integration for Google, Facebook, etc.
+- Push notifications: Mobile push for matches and messages
+- Advanced matching: Algorithm improvements beyond simple reciprocal swipes
+- Premium features: Subscription payments and feature gating

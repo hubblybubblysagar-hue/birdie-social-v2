@@ -3,6 +3,7 @@ import { useQuery, useMutation } from '@tanstack/react-query';
 import { useLocation } from 'wouter';
 import { AppHeader } from '@/components/ui/app-header';
 import { BottomNav } from '@/components/ui/bottom-nav';
+import { NotificationSettingsSheet } from '@/components/ui/notification-settings-sheet';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { apiRequest, queryClient } from '@/lib/queryClient';
@@ -16,6 +17,7 @@ export default function ProfilePage() {
   const { user, logoutMutation } = useAuth();
   const { toast } = useToast();
   const [, navigate] = useLocation();
+  const [showNotificationSettings, setShowNotificationSettings] = useState(false);
   
   // Fetch user profile
   const { data: profile } = useQuery<Profile>({
@@ -82,14 +84,18 @@ export default function ProfilePage() {
       (posts.filter(post => post.score).length || 1),
     bestRound: posts.filter(post => post.score).reduce((best, post) => 
       Math.min(best, post.score || Infinity), Infinity),
-    roundsThisYear: posts.filter(post => 
+    roundsThisYear: posts.filter(post =>
       post.createdAt && new Date(post.createdAt).getFullYear() === new Date().getFullYear()
     ).length,
   };
 
+  const handleNotificationsClick = () => {
+    setShowNotificationSettings(true);
+  };
+
   return (
     <div className="min-h-screen bg-gray-50">
-      <AppHeader title="Profile" />
+      <AppHeader title="Profile" onNotificationsClick={handleNotificationsClick} />
       
       <div className="pt-16 pb-20">
         <div className="relative mb-4">
@@ -267,7 +273,13 @@ export default function ProfilePage() {
           </CardContent>
         </Card>
       </div>
-      
+
+      {/* Notification settings sheet */}
+      <NotificationSettingsSheet
+        isOpen={showNotificationSettings}
+        onClose={() => setShowNotificationSettings(false)}
+      />
+
       <BottomNav />
     </div>
   );

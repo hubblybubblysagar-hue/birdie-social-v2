@@ -2,15 +2,17 @@ import { useState, useRef, useEffect } from 'react';
 import { User } from '@shared/schema';
 import { useMutation } from '@tanstack/react-query';
 import { apiRequest } from '@/lib/queryClient';
-import { Star, MapPin } from 'lucide-react';
+import { Star, MapPin, Info } from 'lucide-react';
+import { UserWithProfile } from '@/types';
 
 interface SwipeCardProps {
-  profile: User;
-  onSwipe: (direction: 'left' | 'right', profile: User) => void;
+  profile: UserWithProfile;
+  onSwipe: (direction: 'left' | 'right', profile: UserWithProfile) => void;
+  onInfoClick?: (profile: UserWithProfile) => void;
   isActive: boolean;
 }
 
-export function SwipeCard({ profile, onSwipe, isActive }: SwipeCardProps) {
+export function SwipeCard({ profile, onSwipe, onInfoClick, isActive }: SwipeCardProps) {
   const [direction, setDirection] = useState<'left' | 'right' | null>(null);
   const cardRef = useRef<HTMLDivElement>(null);
   const startX = useRef<number>(0);
@@ -123,6 +125,28 @@ export function SwipeCard({ profile, onSwipe, isActive }: SwipeCardProps) {
     };
   }, []);
 
+  const handleInfoClick = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (onInfoClick) {
+      onInfoClick(profile);
+    }
+  };
+
+  const handleBottomClick = (e: React.MouseEvent) => {
+    // Calculate if click is in bottom third
+    const card = cardRef.current;
+    if (!card) return;
+    
+    const rect = card.getBoundingClientRect();
+    const clickY = e.clientY - rect.top;
+    const bottomThirdStart = rect.height * 0.67;
+    
+    if (clickY > bottomThirdStart && onInfoClick) {
+      e.stopPropagation();
+      onInfoClick(profile);
+    }
+  };
+
   return (
     <div
       ref={cardRef}
@@ -139,52 +163,72 @@ export function SwipeCard({ profile, onSwipe, isActive }: SwipeCardProps) {
       }}
       onTouchStart={handleTouchStart}
       onMouseDown={handleTouchStart}
+      onClick={handleBottomClick}
     >
-      <div className="relative">
+      <div className="relative h-[500px]">
         <img 
           src={profile.profilePicture || `https://ui-avatars.com/api/?name=${profile.fullName}&background=random`} 
           alt={`${profile.fullName}'s profile`} 
-          className="w-full h-80 object-cover"
+          className="w-full h-full object-cover"
         />
+        
+        {/* Gradient overlay for text readability */}
+        <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-black/20 to-transparent" />
+        
+        {/* Info button */}
+        <button
+          onClick={handleInfoClick}
+          aria-label="Open profile details"
+          className="absolute top-4 right-4 w-10 h-10 rounded-full bg-white/90 backdrop-blur-sm flex items-center justify-center shadow-lg hover:bg-white transition-colors z-20"
+        >
+          <Info className="h-5 w-5 text-primary" />
+        </button>
+        
+        {/* Pro badge */}
         {profile.handicap !== undefined && profile.handicap <= 10 && (
-          <div className="absolute top-3 right-3 bg-white bg-opacity-80 rounded-full px-3 py-1 text-sm font-medium text-primary">
+          <div className="absolute top-4 left-4 bg-white/90 backdrop-blur-sm rounded-full px-3 py-1 text-sm font-medium text-primary shadow-lg">
             <Star className="h-4 w-4 inline-block text-yellow-500 mr-1" /> Pro
           </div>
         )}
-      </div>
-      
-      <div className="p-5">
-        <div className="flex justify-between items-start mb-2">
-          <div>
-            <h3 className="text-xl font-montserrat font-bold">
-              {profile.fullName}, {profile.age || 'N/A'}
-            </h3>
-            <p className="text-sm text-gray-500">
-              <MapPin className="h-4 w-4 inline-block mr-1" /> 
-              <span>Nearby</span>
-            </p>
-          </div>
-          {profile.handicap !== undefined && (
-            <div className="px-3 py-1 bg-secondary bg-opacity-10 rounded-full">
-              <span className="text-sm font-medium text-primary">{profile.handicap} Handicap</span>
+        
+        {/* Bottom info overlay */}
+        <div className="absolute bottom-0 left-0 right-0 p-5 text-white">
+          <div className="flex justify-between items-end mb-3">
+            <div className="flex-1">
+              <h3 className="text-2xl font-montserrat font-bold mb-1">
+                {profile.fullName}{profile.age && `, ${profile.age}`}
+              </h3>
+              {profile.occupation && (
+                <p className="text-base font-medium text-white/95 flex items-center gap-1">
+                  <Star className="h-4 w-4" />
+                  {profile.occupation}
+                </p>
+              )}
             </div>
-          )}
+            
+            {profile.distanceMiles !== undefined && (
+              <div className="bg-white/20 backdrop-blur-sm rounded-full px-3 py-1.5 ml-2">
+                <span className="text-sm font-medium whitespace-nowrap">
+                  {profile.distanceMiles} mi
+                </span>
+              </div>
+            )}
+          </div>
+          
+          {/* Badges */}
+          <div className="flex flex-wrap gap-2">
+            {profile.skillLevel && (
+              <span className="inline-block bg-white/20 backdrop-blur-sm text-white text-xs px-2.5 py-1 rounded-full">
+                {profile.skillLevel}
+              </span>
+            )}
+            {profile.handicap !== undefined && (
+              <span className="inline-block bg-white/20 backdrop-blur-sm text-white text-xs px-2.5 py-1 rounded-full">
+                {profile.handicap} Handicap
+              </span>
+            )}
+          </div>
         </div>
-        
-        <div className="mb-3">
-          {profile.skillLevel && (
-            <span className="inline-block bg-primary bg-opacity-10 text-primary text-sm px-3 py-1 rounded-full mr-2 mb-2">
-              {profile.skillLevel}
-            </span>
-          )}
-          <span className="inline-block bg-gray-100 text-gray-700 text-sm px-3 py-1 rounded-full mr-2 mb-2">
-            {profile.age && profile.age < 30 ? 'Young Player' : 'Experienced'}
-          </span>
-        </div>
-        
-        {profile.bio && (
-          <p className="text-gray-700 mb-4">{profile.bio}</p>
-        )}
       </div>
     </div>
   );

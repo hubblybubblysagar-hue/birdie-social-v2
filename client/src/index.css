@@ -10,4 +10,86 @@
   body {
     @apply font-sans antialiased bg-background text-foreground;
   }
+  
+  /* Safe area support for iOS devices */
+  @supports (padding: env(safe-area-inset-bottom)) {
+    body {
+      padding-bottom: env(safe-area-inset-bottom);
+    }
+
+    /* Add top safe area for headers */
+    .safe-area-top {
+      padding-top: env(safe-area-inset-top);
+    }
+  }
+
+  /* Prevent iOS zoom on input focus */
+  input, textarea, select {
+    font-size: 16px !important; /* Prevents iOS zoom on focus */
+    -webkit-appearance: none;
+    -webkit-text-size-adjust: 100%;
+  }
+
+  /* Prevent zoom on double tap */
+  * {
+    touch-action: manipulation;
+  }
+
+  /* Fix viewport height issues on mobile */
+  html, body {
+    height: 100%;
+    min-height: -webkit-fill-available;
+  }
+
+  /* Better input handling */
+  input:focus, textarea:focus, select:focus {
+    outline: none;
+    -webkit-user-select: text;
+    user-select: text;
+    -webkit-transform: translateZ(0);
+    transform: translateZ(0);
+  }
+
+  /* iOS specific fixes */
+  @supports (-webkit-touch-callout: none) {
+    input, textarea, select {
+      font-size: 16px !important;
+      -webkit-appearance: none;
+      border-radius: 0;
+    }
+
+    /* Prevent zoom on input focus for iOS */
+    input[type="text"], input[type="email"], input[type="password"], input[type="tel"], input[type="number"], textarea {
+      -webkit-text-size-adjust: 100%;
+      -webkit-user-select: text;
+    }
+  }
+
+  /* Prevent horizontal scroll */
+  body {
+    overflow-x: hidden;
+    -webkit-overflow-scrolling: touch;
+  }
+}
+
+@layer utilities {
+  /* Smooth drag animations for swipe cards */
+  .profile-card-clickable {
+    -webkit-tap-highlight-color: transparent;
+  }
+  
+  /* Improved touch target for better mobile UX */
+  @media (hover: none) {
+    button, a, [role="button"] {
+      min-height: 44px;
+      min-width: 44px;
+    }
+  }
+  
+  /* Better gradient rendering */
+  .bg-gradient-to-b {
+    background-attachment: scroll;
+    -webkit-transform: translate3d(0, 0, 0);
+    transform: translate3d(0, 0, 0);
+  }
 }

@@ -1,53 +1,220 @@
 import { useState, useEffect } from 'react';
 import { useQuery, useMutation } from '@tanstack/react-query';
 import { User } from '@shared/schema';
+import { UserWithProfile } from '@/types';
 import { apiRequest, queryClient } from '@/lib/queryClient';
 import { AppHeader } from '@/components/ui/app-header';
 import { BottomNav } from '@/components/ui/bottom-nav';
-import { SwipeCard } from '@/components/ui/swipe-card';
+import { ProfileCard } from '@/components/ui/profile-card';
+import { DeckProgress } from '@/components/ui/deck-progress';
+import { ActionBar } from '@/components/ui/action-bar';
 import { MatchNotification } from '@/components/ui/match-notification';
+import { ProfileDetailSheet } from '@/components/ui/profile-detail-sheet';
+import { NotificationSettingsSheet } from '@/components/ui/notification-settings-sheet';
+import { FilterButton, FilterOptions } from '@/components/ui/filter-button';
 import { Button } from '@/components/ui/button';
-import { X, Heart } from 'lucide-react';
 import { useAuth } from '@/hooks/use-auth';
+import { useChatStore } from '@/stores/chatStore';
+import { getMockProfiles } from '@/mocks/chat.mock';
 
 export default function HomePage() {
   const { user } = useAuth();
-  const [currentIndex, setCurrentIndex] = useState(0);
-  const [matchedUser, setMatchedUser] = useState<User | null>(null);
-  const [showMatch, setShowMatch] = useState(false);
 
-  // Fetch profiles for swiping
-  const { data: profiles = [], isLoading, error } = useQuery<User[]>({
-    queryKey: ['/api/profiles'],
-    staleTime: 60000, // 1 minute
+  // Load initial index from localStorage
+  const [currentIndex, setCurrentIndex] = useState(() => {
+    try {
+      const saved = localStorage.getItem('birdie-current-index');
+      return saved ? Math.max(0, parseInt(saved, 10) || 0) : 0;
+    } catch {
+      return 0;
+    }
   });
 
-  // Swipe mutation
+  const [matchedUser, setMatchedUser] = useState<User | null>(null);
+  const [showMatch, setShowMatch] = useState(false);
+  const [selectedProfile, setSelectedProfile] = useState<UserWithProfile | null>(null);
+  const [showDetail, setShowDetail] = useState(false);
+  const [showNotificationSettings, setShowNotificationSettings] = useState(false);
+
+  // Save currentIndex to localStorage whenever it changes
+  useEffect(() => {
+    try {
+      localStorage.setItem('birdie-current-index', currentIndex.toString());
+    } catch (error) {
+      console.warn('Failed to save current index to localStorage:', error);
+    }
+  }, [currentIndex]);
+
+  const [filters, setFilters] = useState<FilterOptions>(() => {
+    // Load saved filters from localStorage
+    try {
+      const savedFilters = localStorage.getItem('birdie-filters');
+      return savedFilters ? JSON.parse(savedFilters) : {};
+    } catch {
+      return {};
+    }
+  });
+
+  // Use mock data for profiles (for demo purposes)
+  const mockProfiles = getMockProfiles();
+  const [allProfiles] = useState<UserWithProfile[]>(mockProfiles.map(profile => ({
+    id: parseInt(profile.id),
+    username: profile.name.toLowerCase().replace(' ', ''),
+    fullName: profile.fullName || profile.name,
+    age: profile.age,
+    profilePicture: profile.profilePicture,
+    profilePhotos: profile.photos,
+    bio: profile.bio,
+    handicap: profile.handicap,
+    skillLevel: profile.skillLevel,
+    occupation: profile.occupation,
+    gender: profile.gender,
+    location: profile.location, // Add location field!
+    clubMembership: profile.clubMembership,
+    distanceMiles: profile.distanceMiles,
+    profile: {
+      preferredCourses: profile.preferredCourses || [],
+      availability: profile.availability || [],
+    },
+  })));
+
+  // Fuzzy matching utility for occupations
+  const fuzzyMatchOccupation = (searchTerm: string, occupation: string): boolean => {
+    const search = searchTerm.toLowerCase().trim();
+    const occ = occupation.toLowerCase().trim();
+
+    // Exact match
+    if (occ.includes(search)) return true;
+
+    // Split into words and check each word
+    const searchWords = search.split(/\s+/);
+    const occupationWords = occ.split(/\s+/);
+
+    // Check if any search word is contained in any occupation word
+    for (const searchWord of searchWords) {
+      for (const occupationWord of occupationWords) {
+        if (occupationWord.includes(searchWord) || searchWord.includes(occupationWord)) {
+          return true;
+        }
+      }
+    }
+
+    // Check for common synonyms and related terms
+    const synonyms: Record<string, string[]> = {
+      'developer': ['programmer', 'coder', 'engineer', 'tech'],
+      'engineer': ['developer', 'programmer', 'coder', 'tech'],
+      'programmer': ['developer', 'coder', 'engineer', 'tech'],
+      'coder': ['developer', 'programmer', 'engineer', 'tech'],
+      'designer': ['creative', 'artist', 'ux', 'ui'],
+      'therapist': ['therapist', 'physical', 'therapy', 'healthcare'],
+      'doctor': ['physician', 'medical', 'healthcare', 'dr'],
+      'teacher': ['educator', 'instructor', 'professor', 'coach'],
+      'manager': ['director', 'lead', 'supervisor', 'head'],
+      'owner': ['founder', 'ceo', 'entrepreneur', 'business'],
+      'consultant': ['advisor', 'specialist', 'expert'],
+      'analyst': ['researcher', 'specialist', 'advisor']
+    };
+
+    for (const searchWord of searchWords) {
+      if (synonyms[searchWord]) {
+        for (const synonym of synonyms[searchWord]) {
+          if (occ.includes(synonym)) return true;
+        }
+      }
+    }
+
+    return false;
+  };
+
+  // Apply filters to profiles
+  const profiles = allProfiles.filter(profile => {
+    // City filter - check location field
+    if (filters.city && filters.city.trim()) {
+      if (!profile.location?.toLowerCase().includes(filters.city.toLowerCase().trim())) {
+        return false;
+      }
+    }
+
+    // Skill Level filter - only apply if explicitly set and not 'any'
+    if (filters.skillLevel && filters.skillLevel !== 'any') {
+      if (profile.skillLevel !== filters.skillLevel) {
+        return false;
+      }
+    }
+
+    // Gender filter - only apply if explicitly set and not 'any'
+    if (filters.gender && filters.gender !== 'any') {
+      if (profile.gender !== filters.gender) {
+        return false;
+      }
+    }
+
+    // Occupation filter with fuzzy matching - only apply if explicitly set and not 'any'
+    if (filters.occupation && filters.occupation !== 'any') {
+      if (!fuzzyMatchOccupation(filters.occupation, profile.occupation || '')) {
+        return false;
+      }
+    }
+
+    return true;
+  });
+
+  // Ensure currentIndex stays within bounds when profiles change
+  useEffect(() => {
+    if (profiles.length > 0 && currentIndex >= profiles.length) {
+      setCurrentIndex(0);
+    }
+  }, [profiles.length, currentIndex]);
+
+  // Chat store for mock matches
+  const chatStore = useChatStore(user?.id?.toString() || 'current-user');
+
+  // Swipe mutation (now creates mock matches)
   const swipeMutation = useMutation({
     mutationFn: async (data: { swipeeId: number, direction: 'left' | 'right' }) => {
-      const res = await apiRequest('POST', '/api/swipe', data);
-      return res.json();
+      // For demo purposes, always create a mock match on right swipe
+      if (data.direction === 'right') {
+        const profile = profiles.find(p => p.id === data.swipeeId);
+        if (profile) {
+          const mockMatch = await chatStore.ensureMatchForProfile({
+            id: profile.id.toString(),
+            name: profile.fullName || profile.username,
+            age: profile.age,
+            photos: profile.profilePhotos || [profile.profilePicture || ''],
+            occupation: profile.occupation,
+            distanceMiles: profile.distanceMiles,
+            bio: profile.bio,
+            handicap: profile.handicap,
+            skillLevel: profile.skillLevel,
+            profilePicture: profile.profilePicture,
+            fullName: profile.fullName,
+          });
+
+          return { match: mockMatch };
+        }
+      }
+      return { match: null };
     },
     onSuccess: (data) => {
       // If match occurred
       if (data.match) {
         // Find the matched user
-        const matchedUser = profiles.find(profile => profile.id === data.match.user2Id);
-        if (matchedUser) {
-          setMatchedUser(matchedUser);
+        const matchedProfile = profiles.find(profile => profile.id === parseInt(data.match.userB));
+        if (matchedProfile) {
+          setMatchedUser(matchedProfile);
           setShowMatch(true);
         }
       }
-      queryClient.invalidateQueries({ queryKey: ['/api/matches'] });
+      queryClient.invalidateQueries({ queryKey: ['mock-matches'] });
     }
   });
 
-  const handleSwipe = (direction: 'left' | 'right', profile: User) => {
+  const handleSwipe = (direction: 'left' | 'right', profile: UserWithProfile) => {
     swipeMutation.mutate({
       swipeeId: profile.id,
       direction
     });
-    
+
     // Move to next profile
     setCurrentIndex((prevIndex) => {
       if (prevIndex < profiles.length - 1) {
@@ -58,88 +225,124 @@ export default function HomePage() {
     });
   };
 
+  const handleInfoClick = (profile: UserWithProfile) => {
+    setSelectedProfile(profile);
+    setShowDetail(true);
+  };
+
+  const handlePass = () => {
+    if (profiles.length > 0 && profiles[currentIndex]) {
+      handleSwipe('left', profiles[currentIndex]);
+    }
+  };
+
+  const handleLike = () => {
+    if (profiles.length > 0 && profiles[currentIndex]) {
+      handleSwipe('right', profiles[currentIndex]);
+    }
+  };
+
+  const handleSuperLike = () => {
+    // Optional: implement super like functionality
+    // For now, just treat as regular like
+    handleLike();
+  };
+
+  const handleFiltersChange = (newFilters: FilterOptions) => {
+    setFilters(newFilters);
+    // Save filters to localStorage
+    try {
+      localStorage.setItem('birdie-filters', JSON.stringify(newFilters));
+    } catch (error) {
+      console.warn('Failed to save filters to localStorage:', error);
+    }
+    // Reset to first profile when filters change
+    setCurrentIndex(0);
+  };
+
+  const handleNotificationsClick = () => {
+    setShowNotificationSettings(true);
+  };
+
+  const hasProfiles = profiles.length > 0;
+
   return (
-    <div className="min-h-screen bg-gray-50">
-      <AppHeader />
-      
-      <div className="pt-16 pb-20">
-        <div className="relative h-[70vh] flex items-center justify-center px-4">
-          {profiles.length > 0 ? (
-            <>
-              {/* Show all profiles in a stack, with the current one on top */}
-              {profiles.map((profile, index) => (
-                <SwipeCard
-                  key={profile.id}
-                  profile={profile}
+    <div className="relative min-h-screen bg-gradient-to-br from-gray-50 to-gray-100">
+      <AppHeader onNotificationsClick={handleNotificationsClick} />
+
+      {/* Filter button - positioned between header and content */}
+      <div className="pt-28 pb-4 px-4">
+        <FilterButton currentFilters={filters} onFiltersChange={handleFiltersChange} />
+      </div>
+
+      {/* Progress indicator - centered column */}
+      <div className="mx-auto w-full max-w-[440px] px-4 pt-2">
+        <DeckProgress total={profiles.length} current={currentIndex} />
+      </div>
+
+      {/* Main swipe interface - shifted down with more space for filter button */}
+      <div className="mx-auto w-full max-w-[480px] px-4 mt-12 pb-36">
+        <div className="relative">
+          {/* Card Stack Container - larger cards */}
+          <div
+            className="relative w-full mb-10"
+            style={{
+              paddingTop: '125%', // Increased back for larger cards
+            }}
+          >
+            {/* Render only the active card */}
+            {profiles[currentIndex] && (
+              <div key={`${profiles[currentIndex].id}-${currentIndex}`} className="absolute inset-0">
+                <ProfileCard
+                  profile={profiles[currentIndex]}
                   onSwipe={handleSwipe}
-                  isActive={index === currentIndex}
+                  onInfoClick={handleInfoClick}
+                  isActive={true}
+                  zIndex={20}
                 />
-              ))}
-              
-              {/* Swipe buttons */}
-              <div className="absolute bottom-4 left-0 right-0 flex justify-center space-x-8">
-                <Button
-                  onClick={() => handleSwipe('left', profiles[currentIndex])}
-                  className="w-14 h-14 rounded-full bg-white shadow-lg flex items-center justify-center text-red-500 border border-gray-200"
-                  variant="ghost"
-                >
-                  <X className="h-6 w-6" />
-                </Button>
-                <Button
-                  onClick={() => handleSwipe('right', profiles[currentIndex])}
-                  className="w-14 h-14 rounded-full bg-primary shadow-lg flex items-center justify-center text-white"
-                >
-                  <Heart className="h-6 w-6" />
-                </Button>
               </div>
-            </>
-          ) : isLoading ? (
-            <div className="text-center">
-              <div className="animate-spin w-10 h-10 border-4 border-primary border-t-transparent rounded-full mx-auto mb-4"></div>
-              <p className="text-gray-500">Loading profiles...</p>
-            </div>
-          ) : error ? (
-            <div className="text-center p-6">
-              <div className="w-24 h-24 rounded-full bg-gray-100 flex items-center justify-center mb-4 mx-auto">
-                <svg xmlns="http://www.w3.org/2000/svg" className="h-10 w-10 text-gray-400" viewBox="0 0 20 20" fill="currentColor">
-                  <path fillRule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-7-4a1 1 0 11-2 0 1 1 0 012 0zM9 9a1 1 0 000 2v3a1 1 0 001 1h1a1 1 0 100-2h-1V9z" clipRule="evenodd" />
-                </svg>
-              </div>
-              <h3 className="text-xl font-montserrat font-bold text-gray-700 mb-2">Error Loading Profiles</h3>
-              <p className="text-gray-500 mb-6">We couldn't load profiles. Please try again later.</p>
-              <Button
-                onClick={() => queryClient.invalidateQueries({ queryKey: ['/api/profiles'] })}
-                className="py-2 px-6 bg-primary text-white rounded-full font-medium shadow-md hover:bg-opacity-90 transition"
-              >
-                Retry
-              </Button>
-            </div>
-          ) : (
-            <div className="flex flex-col items-center justify-center text-center p-6">
-              <div className="w-24 h-24 rounded-full bg-gray-100 flex items-center justify-center mb-4">
-                <svg xmlns="http://www.w3.org/2000/svg" className="h-10 w-10 text-gray-400" viewBox="0 0 20 20" fill="currentColor">
-                  <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zM9.555 7.168A1 1 0 008 8v4a1 1 0 001.555.832l3-2a1 1 0 000-1.664l-3-2z" clipRule="evenodd" />
-                </svg>
-              </div>
-              <h3 className="text-xl font-montserrat font-bold text-gray-700 mb-2">No More Profiles</h3>
-              <p className="text-gray-500 mb-6">We've run out of golfers to show you. Check back later or expand your preferences.</p>
-              <Button
-                className="py-2 px-6 bg-primary text-white rounded-full font-medium shadow-md hover:bg-opacity-90 transition"
-              >
-                Adjust Preferences
-              </Button>
-            </div>
-          )}
+            )}
+          </div>
+
+          {/* ActionBar - positioned with perfect spacing */}
+          <div className="flex justify-center">
+            <ActionBar
+              onPass={handlePass}
+              onLike={handleLike}
+              onSuperLike={handleSuperLike}
+              disabled={!hasProfiles}
+            />
+          </div>
+
+          {/* Keyboard hint - subtle and informative */}
+          <div className="flex justify-center mt-4">
+            <p className="text-center text-gray-500 text-sm select-none bg-white/80 backdrop-blur-sm px-4 py-2 rounded-full">
+              Use arrow keys: ← pass • ↑ super-like • → like
+            </p>
+          </div>
         </div>
       </div>
-      
+
       {/* Match notification dialog */}
       <MatchNotification
         isOpen={showMatch}
         onClose={() => setShowMatch(false)}
         matchedUser={matchedUser}
       />
-      
+
+      {/* Profile detail sheet */}
+      <ProfileDetailSheet
+        profile={selectedProfile}
+        isOpen={showDetail}
+        onClose={() => setShowDetail(false)}
+      />
+
+      {/* Notification settings sheet */}
+      <NotificationSettingsSheet
+        isOpen={showNotificationSettings}
+        onClose={() => setShowNotificationSettings(false)}
+      />
+
       <BottomNav />
     </div>
   );

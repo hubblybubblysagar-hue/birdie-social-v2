@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { AppHeader } from '@/components/ui/app-header';
 import { BottomNav } from '@/components/ui/bottom-nav';
+import { NotificationSettingsSheet } from '@/components/ui/notification-settings-sheet';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { useToast } from '@/hooks/use-toast';
@@ -9,6 +10,7 @@ import { Crown, Zap, Eye, Ticket, Calendar } from 'lucide-react';
 export default function PremiumPage() {
   const { toast } = useToast();
   const [selectedPlan, setSelectedPlan] = useState<'annual' | 'monthly'>('annual');
+  const [showNotificationSettings, setShowNotificationSettings] = useState(false);
   
   const handleGetPremium = () => {
     toast({
@@ -17,9 +19,13 @@ export default function PremiumPage() {
     });
   };
 
+  const handleNotificationsClick = () => {
+    setShowNotificationSettings(true);
+  };
+
   return (
     <div className="min-h-screen bg-gray-50">
-      <AppHeader title="Premium Membership" showNotifications={false} />
+      <AppHeader title="Premium Membership" onNotificationsClick={handleNotificationsClick} />
       
       <div className="pt-16 pb-20">
         {/* Premium Header */}
@@ -154,7 +160,13 @@ export default function PremiumPage() {
           </p>
         </div>
       </div>
-      
+
+      {/* Notification settings sheet */}
+      <NotificationSettingsSheet
+        isOpen={showNotificationSettings}
+        onClose={() => setShowNotificationSettings(false)}
+      />
+
       <BottomNav />
     </div>
   );

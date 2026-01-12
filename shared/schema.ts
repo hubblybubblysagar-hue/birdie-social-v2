@@ -16,7 +16,7 @@ export const users = pgTable("users", {
   skillLevel: text("skill_level"), // "Beginner", "Intermediate", "Advanced"
   occupation: text("occupation"),
   gender: text("gender"), // "male", "female", "other"
-  address: text("address"),
+  location: text("location"),
   clubMembership: text("club_membership"),
   createdAt: timestamp("created_at").defaultNow(),
 });
@@ -34,7 +34,7 @@ export const insertUserSchema = createInsertSchema(users).pick({
   skillLevel: true,
   occupation: true,
   gender: true,
-  address: true,
+  location: true,
   clubMembership: true,
 });
 
@@ -129,7 +129,7 @@ export const insertMessageSchema = createInsertSchema(messages).pick({
   content: true,
 });
 
-// Tee Times
+// Tee Times - MUST be defined before teeTimeMessages due to reference
 export const teeTimes = pgTable("tee_times", {
   id: serial("id").primaryKey(),
   courseId: integer("course_id").notNull().references(() => courses.id),
@@ -146,6 +146,23 @@ export const insertTeeTimeSchema = createInsertSchema(teeTimes).pick({
   status: true,
   createdBy: true,
   participants: true,
+});
+
+// Tee Time Messages - defined after teeTimes since it references teeTimes.id
+export const teeTimeMessages = pgTable("tee_time_messages", {
+  id: serial("id").primaryKey(),
+  teeTimeId: integer("tee_time_id").notNull().references(() => teeTimes.id),
+  senderId: integer("sender_id").notNull().references(() => users.id),
+  content: text("content").notNull(),
+  sentAt: timestamp("sent_at").defaultNow(),
+  isRead: boolean("is_read").default(false),
+});
+
+// Insert schema for tee time messages - manual schema to avoid drizzle-zod issues
+export const insertTeeTimeMessageSchema = z.object({
+  teeTimeId: z.number(),
+  senderId: z.number(),
+  content: z.string().min(1, "Message cannot be empty"),
 });
 
 // Feed Posts
@@ -188,6 +205,9 @@ export type Swipe = typeof swipes.$inferSelect;
 
 export type InsertMessage = z.infer<typeof insertMessageSchema>;
 export type Message = typeof messages.$inferSelect;
+
+export type InsertTeeTimeMessage = z.infer<typeof insertTeeTimeMessageSchema>;
+export type TeeTimeMessage = typeof teeTimeMessages.$inferSelect;
 
 export type InsertTeeTime = z.infer<typeof insertTeeTimeSchema>;
 export type TeeTime = typeof teeTimes.$inferSelect;

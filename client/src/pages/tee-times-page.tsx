@@ -2,14 +2,17 @@ import { useState } from 'react';
 import { useQuery, useMutation } from '@tanstack/react-query';
 import { AppHeader } from '@/components/ui/app-header';
 import { BottomNav } from '@/components/ui/bottom-nav';
+import { NotificationSettingsSheet } from '@/components/ui/notification-settings-sheet';
+import { TeeTimeChat } from '@/components/ui/tee-time-chat';
+import { TeeTimeParticipantsSheet } from '@/components/ui/tee-time-participants-sheet';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Card, CardContent } from '@/components/ui/card';
 import { apiRequest, queryClient } from '@/lib/queryClient';
-import { TeeTimeWithCourse } from '@/client/src/types';
+import { TeeTimeWithCourse } from '@/types';
 import { Course } from '@shared/schema';
 import { useAuth } from '@/hooks/use-auth';
-import { Calendar, MapPin, Star, X } from 'lucide-react';
+import { Calendar, X } from 'lucide-react';
 import { useToast } from '@/hooks/use-toast';
 
 export default function TeeTimesPage() {
@@ -17,8 +20,10 @@ export default function TeeTimesPage() {
   const { toast } = useToast();
   const [selectedCourseId, setSelectedCourseId] = useState<number | null>(null);
   const [teeDate, setTeeDate] = useState<string>('');
-  const [invitedUsers, setInvitedUsers] = useState<number[]>([]);
   const [courseSearchQuery, setCourseSearchQuery] = useState('');
+  const [showNotificationSettings, setShowNotificationSettings] = useState(false);
+  const [chatTeeTime, setChatTeeTime] = useState<TeeTimeWithCourse | null>(null);
+  const [participantsTeeTime, setParticipantsTeeTime] = useState<TeeTimeWithCourse | null>(null);
   
   // Fetch tee times
   const { data: teeTimes = [], isLoading: teeTimesLoading } = useQuery<TeeTimeWithCourse[]>({
@@ -29,6 +34,7 @@ export default function TeeTimesPage() {
   const { data: courses = [], isLoading: coursesLoading } = useQuery<Course[]>({
     queryKey: ['/api/courses'],
   });
+
   
   // Create tee time mutation
   const createTeeTimeMutation = useMutation({
@@ -49,7 +55,6 @@ export default function TeeTimesPage() {
       // Reset form
       setSelectedCourseId(null);
       setTeeDate('');
-      setInvitedUsers([]);
     },
     onError: (error) => {
       toast({
@@ -74,15 +79,31 @@ export default function TeeTimesPage() {
     createTeeTimeMutation.mutate({
       courseId: selectedCourseId,
       date: teeDate,
-      participants: invitedUsers
+      participants: []
     });
   };
   
-  // Helper to remove a player from invitations
-  const removeInvitedPlayer = (playerId: number) => {
-    setInvitedUsers(invitedUsers.filter(id => id !== playerId));
+
+  const handleNotificationsClick = () => {
+    setShowNotificationSettings(true);
   };
-  
+
+  const handleOpenChat = (teeTime: TeeTimeWithCourse) => {
+    setChatTeeTime(teeTime);
+  };
+
+  const handleCloseChat = () => {
+    setChatTeeTime(null);
+  };
+
+  const handleOpenParticipants = (teeTime: TeeTimeWithCourse) => {
+    setParticipantsTeeTime(teeTime);
+  };
+
+  const handleCloseParticipants = () => {
+    setParticipantsTeeTime(null);
+  };
+
   // Filter courses based on search query
   const filteredCourses = courses.filter(course => 
     course.name.toLowerCase().includes(courseSearchQuery.toLowerCase())
@@ -90,7 +111,7 @@ export default function TeeTimesPage() {
 
   return (
     <div className="min-h-screen bg-gray-50">
-      <AppHeader title="Tee Times" />
+      <AppHeader title="Tee Times" onNotificationsClick={handleNotificationsClick} />
       
       <div className="pt-16 pb-20">
         <div className="p-4">
@@ -147,12 +168,28 @@ export default function TeeTimesPage() {
                             </div>
                           )}
                         </div>
-                        <Button variant="link" className="text-primary text-sm p-0">
-                          <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4 mr-1" viewBox="0 0 20 20" fill="currentColor">
-                            <path fillRule="evenodd" d="M18 10c0 3.866-3.582 7-8 7a8.841 8.841 0 01-4.083-.98L2 17l1.338-3.123C2.493 12.767 2 11.434 2 10c0-3.866 3.582-7 8-7s8 3.134 8 7zM7 9H5v2h2V9zm8 0h-2v2h2V9zM9 9h2v2H9V9z" clipRule="evenodd" />
-                          </svg>
-                          Chat
-                        </Button>
+                        <div className="flex space-x-3">
+                          <Button
+                            variant="link"
+                            className="text-primary text-sm p-0"
+                            onClick={() => handleOpenChat(teeTime)}
+                          >
+                            <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4 mr-1" viewBox="0 0 20 20" fill="currentColor">
+                              <path fillRule="evenodd" d="M18 10c0 3.866-3.582 7-8 7a8.841 8.841 0 01-4.083-.98L2 17l1.338-3.123C2.493 12.767 2 11.434 2 10c0-3.866 3.582-7 8-7s8 3.134 8 7zM7 9H5v2h2V9zm8 0h-2v2h2V9zM9 9h2v2H9V9z" clipRule="evenodd" />
+                            </svg>
+                            Chat
+                          </Button>
+                          <Button
+                            variant="link"
+                            className="text-primary text-sm p-0"
+                            onClick={() => handleOpenParticipants(teeTime)}
+                          >
+                            <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4 mr-1" viewBox="0 0 20 20" fill="currentColor">
+                              <path d="M13 6a3 3 0 11-6 0 3 3 0 016 0zM18 8a2 2 0 11-4 0 2 2 0 014 0zM14 15a4 4 0 00-8 0v3h8v-3zM6 8a2 2 0 11-4 0 2 2 0 014 0zM16 18v-3a5.972 5.972 0 00-.75-2.906A3.005 3.005 0 0119 15v3h-3zM4.75 12.094A5.973 5.973 0 004 15v3H1v-3a3 3 0 013.75-2.906z"/>
+                            </svg>
+                            Players
+                          </Button>
+                        </div>
                       </div>
                     </div>
                   ))
@@ -222,6 +259,7 @@ export default function TeeTimesPage() {
                 
                 <div className="mb-6">
                   <label className="block text-gray-700 text-sm font-medium mb-2">Invite Players</label>
+
                   {/* This would typically be populated with actual players from matches */}
                   <div className="flex items-center mb-3 bg-gray-100 p-3 rounded-lg">
                     <div className="w-10 h-10 rounded-full overflow-hidden mr-3">
@@ -233,12 +271,9 @@ export default function TeeTimesPage() {
                       <h4 className="font-medium">Sample Player</h4>
                       <p className="text-xs text-gray-500">8 Handicap • Intermediate</p>
                     </div>
-                    <button 
-                      onClick={() => removeInvitedPlayer(1)}
-                      className="text-red-500"
-                    >
+                    <div className="text-red-500">
                       <X className="h-4 w-4" />
-                    </button>
+                    </div>
                   </div>
                   <Button variant="link" className="flex items-center text-primary font-medium p-0">
                     <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4 mr-2" viewBox="0 0 20 20" fill="currentColor">
@@ -258,64 +293,33 @@ export default function TeeTimesPage() {
               </CardContent>
             </Card>
           </div>
-          
-          {/* Popular Courses Nearby */}
-          <div>
-            <h3 className="font-montserrat font-bold mb-3">Popular Courses Nearby</h3>
-            
-            <div className="space-y-3">
-              {coursesLoading ? (
-                <div className="py-8 text-center">
-                  <div className="animate-spin w-8 h-8 border-4 border-primary border-t-transparent rounded-full mx-auto mb-4"></div>
-                  <p className="text-gray-500">Loading courses...</p>
-                </div>
-              ) : (
-                courses.slice(0, 3).map(course => (
-                  <Card key={course.id} className="overflow-hidden">
-                    <div className="relative">
-                      <img 
-                        src={course.imageUrl || "https://images.unsplash.com/photo-1587174486073-ae5e5cff23aa?auto=format&fit=crop&w=500&h=200"} 
-                        alt={course.name} 
-                        className="w-full h-32 object-cover" 
-                      />
-                      <div className="absolute top-3 right-3 bg-white bg-opacity-90 rounded-lg px-2 py-1">
-                        <div className="flex items-center">
-                          <Star className="h-3 w-3 text-yellow-500 mr-1" />
-                          <span className="text-xs font-medium">{course.rating || 4.5}</span>
-                        </div>
-                      </div>
-                    </div>
-                    <CardContent className="p-3">
-                      <h4 className="font-montserrat font-bold">{course.name}</h4>
-                      <p className="text-sm text-gray-500 mb-2">
-                        <MapPin className="h-3 w-3 inline-block mr-1" />
-                        {course.location}
-                      </p>
-                      <div className="flex justify-between items-center">
-                        <div>
-                          <span className="text-sm font-medium text-primary">From ${course.priceRange || '120'}</span>
-                          <span className="text-xs text-gray-500"> / player</span>
-                        </div>
-                        <Button
-                          onClick={() => {
-                            setSelectedCourseId(course.id);
-                            setCourseSearchQuery(course.name);
-                          }}
-                          size="sm"
-                          className="px-4 py-1.5 bg-primary text-white text-sm rounded-lg font-medium"
-                        >
-                          Book Now
-                        </Button>
-                      </div>
-                    </CardContent>
-                  </Card>
-                ))
-              )}
-            </div>
-          </div>
         </div>
       </div>
-      
+
+      {/* Notification settings sheet */}
+      <NotificationSettingsSheet
+        isOpen={showNotificationSettings}
+        onClose={() => setShowNotificationSettings(false)}
+      />
+
+      {/* Tee time chat */}
+      {chatTeeTime && (
+        <TeeTimeChat
+          teeTime={chatTeeTime}
+          isOpen={!!chatTeeTime}
+          onClose={handleCloseChat}
+        />
+      )}
+
+      {/* Tee time participants */}
+      {participantsTeeTime && (
+        <TeeTimeParticipantsSheet
+          teeTime={participantsTeeTime}
+          isOpen={!!participantsTeeTime}
+          onClose={handleCloseParticipants}
+        />
+      )}
+
       <BottomNav />
     </div>
   );

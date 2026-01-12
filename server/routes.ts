@@ -2,7 +2,7 @@ import type { Express } from "express";
 import { createServer, type Server } from "http";
 import { storage } from "./storage";
 import { setupAuth } from "./auth";
-import { insertProfileSchema, insertSwipeSchema, insertMatchSchema, insertMessageSchema, insertTeeTimeSchema, insertPostSchema } from "@shared/schema";
+import { insertProfileSchema, insertSwipeSchema, insertMatchSchema, insertMessageSchema, insertTeeTimeMessageSchema, insertTeeTimeSchema, insertPostSchema } from "@shared/schema";
 import { z } from "zod";
 
 export async function registerRoutes(app: Express): Promise<Server> {
@@ -96,7 +96,20 @@ export async function registerRoutes(app: Express): Promise<Server> {
     
     const userId = req.user!.id;
     const profiles = await storage.getProfilesForSwiping(userId);
-    res.json(profiles);
+    
+    // Augment each profile with their profile data and mock distance
+    const profilesWithData = await Promise.all(
+      profiles.map(async (user) => {
+        const profile = await storage.getProfile(user.id);
+        return {
+          ...user,
+          profile,
+          distanceMiles: profile?.distancePreference || Math.floor(Math.random() * 20) + 1
+        };
+      })
+    );
+    
+    res.json(profilesWithData);
   });
   
   app.post("/api/swipe", async (req, res) => {
@@ -204,7 +217,113 @@ export async function registerRoutes(app: Express): Promise<Server> {
       throw error;
     }
   });
-  
+
+  // Tee Time Messages
+  app.get("/api/tee-times/:teeTimeId/messages", async (req, res) => {
+    if (!req.isAuthenticated()) return res.sendStatus(401);
+
+    const userId = req.user!.id;
+    const teeTimeId = parseInt(req.params.teeTimeId, 10);
+
+    // Verify user is part of this tee time
+    const teeTime = await storage.getTeeTime(teeTimeId);
+    if (!teeTime || (teeTime.createdBy !== userId && !teeTime.participants?.includes(userId))) {
+      return res.status(403).json({ message: "Not authorized to access these messages" });
+    }
+
+    const messages = await storage.getTeeTimeMessages(teeTimeId);
+
+    // Join messages with sender user data
+    const messagesWithUsers = await Promise.all(
+      messages.map(async (message) => {
+        const sender = await storage.getUser(message.senderId);
+        return {
+          ...message,
+          sender,
+        };
+      })
+    );
+
+    res.json(messagesWithUsers);
+  });
+
+  app.post("/api/tee-times/:teeTimeId/messages", async (req, res) => {
+    console.log('=== POST /api/tee-times/:teeTimeId/messages ===');
+    console.log('Params:', req.params);
+    console.log('Body:', req.body);
+    console.log('User authenticated:', req.isAuthenticated());
+    
+    if (!req.isAuthenticated()) {
+      console.log('User not authenticated, returning 401');
+      return res.sendStatus(401);
+    }
+
+    try {
+      const senderId = req.user!.id;
+      const teeTimeId = parseInt(req.params.teeTimeId, 10);
+      
+      console.log('senderId:', senderId);
+      console.log('teeTimeId:', teeTimeId);
+
+      // Validate tee time id
+      if (Number.isNaN(teeTimeId)) {
+        console.log('Invalid tee time id (NaN)');
+        return res.status(400).json({ message: "Invalid tee time id" });
+      }
+
+      // Verify user is part of this tee time
+      const teeTime = await storage.getTeeTime(teeTimeId);
+      console.log('Found tee time:', teeTime);
+
+      if (!teeTime) {
+        console.log('Tee time not found');
+        return res.status(404).json({ message: "Tee time not found" });
+      }
+
+      const isCreator = teeTime.createdBy === senderId;
+      const isParticipant = teeTime.participants?.includes(senderId);
+      console.log('isCreator:', isCreator, 'isParticipant:', isParticipant);
+
+      if (!isCreator && !isParticipant) {
+        console.log('User not authorized for this tee time');
+        return res.status(403).json({ message: "Not authorized to send messages in this tee time" });
+      }
+
+      // Extract content from body
+      const content = req.body.content;
+      console.log('Content to save:', content, 'Type:', typeof content);
+      
+      if (!content || typeof content !== 'string' || content.trim().length === 0) {
+        console.log('Content validation failed');
+        return res.status(400).json({ message: "Message content is required" });
+      }
+
+      // Create message directly without Zod schema (simplify to find the issue)
+      const messageData = {
+        teeTimeId,
+        senderId,
+        content: content.trim(),
+      };
+      console.log('Message data to save:', messageData);
+
+      const message = await storage.createTeeTimeMessage(messageData);
+      console.log('Message created:', message);
+
+      // Join with sender user data
+      const sender = await storage.getUser(message.senderId);
+      const messageWithUser = {
+        ...message,
+        sender,
+      };
+
+      console.log('Returning message with user:', messageWithUser);
+      res.status(201).json(messageWithUser);
+    } catch (error) {
+      console.error('Error creating tee time message:', error);
+      res.status(500).json({ message: "Internal server error" });
+    }
+  });
+
   // Course routes
   app.get("/api/courses", async (_req, res) => {
     const courses = await storage.getCourses();
@@ -225,24 +344,25 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // Tee time routes
   app.get("/api/tee-times", async (req, res) => {
     if (!req.isAuthenticated()) return res.sendStatus(401);
-    
+
     const userId = req.user!.id;
     const teeTimes = await storage.getTeeTimes(userId);
-    
-    // Get course info for each tee time
-    const teeTimesWithCourseInfo = await Promise.all(
+
+    // Get course info and participant user info for each tee time
+    const teeTimesWithInfo = await Promise.all(
       teeTimes.map(async (teeTime) => {
         const course = await storage.getCourse(teeTime.courseId);
+
         return { ...teeTime, course };
       })
     );
-    
-    res.json(teeTimesWithCourseInfo);
+
+    res.json(teeTimesWithInfo);
   });
   
   app.post("/api/tee-times", async (req, res) => {
     if (!req.isAuthenticated()) return res.sendStatus(401);
-    
+
     try {
       const createdBy = req.user!.id;
       const teeTimeData = insertTeeTimeSchema.parse({
@@ -250,7 +370,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         createdBy,
         date: new Date(req.body.date),
       });
-      
+
       const teeTime = await storage.createTeeTime(teeTimeData);
       res.status(201).json(teeTime);
     } catch (error) {
@@ -259,6 +379,38 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
       throw error;
     }
+  });
+
+  // Get participants for a tee time
+  app.get("/api/tee-times/:teeTimeId/participants", async (req, res) => {
+    if (!req.isAuthenticated()) return res.sendStatus(401);
+
+    const userId = req.user!.id;
+    const teeTimeId = parseInt(req.params.teeTimeId, 10);
+
+    // Verify user is part of this tee time
+    const teeTime = await storage.getTeeTime(teeTimeId);
+    if (!teeTime || (teeTime.createdBy !== userId && !teeTime.participants?.includes(userId))) {
+      return res.status(403).json({ message: "Not authorized to view participants" });
+    }
+
+    // Get all participant user details
+    const participantIds = [teeTime.createdBy, ...(teeTime.participants || [])];
+    const uniqueParticipantIds = [...new Set(participantIds)]; // Remove duplicates
+
+    const participants = await Promise.all(
+      uniqueParticipantIds.map(async (participantId) => {
+        const user = await storage.getUser(participantId);
+        const profile = await storage.getProfile(participantId);
+        return {
+          ...user,
+          profile,
+          distanceMiles: profile?.distancePreference || Math.floor(Math.random() * 20) + 1
+        };
+      })
+    );
+
+    res.json(participants);
   });
   
   // Post routes

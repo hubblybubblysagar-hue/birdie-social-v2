@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
@@ -23,21 +23,30 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { AvatarUpload } from "@/components/ui/avatar-upload";
+import { MultiPhotoUpload } from "@/components/ui/multi-photo-upload";
 import { useAuth } from "@/hooks/use-auth";
-import { useMutation } from "@tanstack/react-query";
-import { apiRequest } from "@/lib/queryClient";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { apiRequest, queryClient, getQueryFn } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
+import type { Profile } from "@shared/schema";
 
 // Form schema for profile setup
 const profileSchema = z.object({
   fullName: z.string().min(3, "Full name must be at least 3 characters"),
-  age: z.string().min(1, "Age is required").transform(Number),
+  age: z.string().min(1, "Age is required").transform(val => {
+    const num = Number(val);
+    if (isNaN(num)) throw new Error("Age must be a valid number");
+    return num;
+  }),
   skillLevel: z.string().min(1, "Skill level is required"),
-  handicap: z.string().optional().transform(val => val ? Number(val) : undefined),
+  handicap: z.string().optional().transform(val => {
+    if (!val || val === "") return undefined;
+    const num = Number(val);
+    return isNaN(num) ? undefined : num;
+  }),
   occupation: z.string().optional(),
   gender: z.string().min(1, "Gender is required"),
-  address: z.string().optional(),
+  location: z.string().min(1, "Location is required for matching golfers near you"),
   clubMembership: z.string().optional(),
   preferredCourses: z.array(z.string()).optional(),
   bio: z.string().max(150, "Bio cannot exceed 150 characters").optional(),
@@ -51,10 +60,57 @@ export default function OnboardingPage() {
   const { user } = useAuth();
   const { toast } = useToast();
   const [, navigate] = useLocation();
-  const [profileImage, setProfileImage] = useState<string>("");
+  const [profilePhotos, setProfilePhotos] = useState<string[]>([]);
   const [selectedDays, setSelectedDays] = useState<string[]>([]);
   const [selectedCourses, setSelectedCourses] = useState<string[]>([]);
   const [courseInput, setCourseInput] = useState<string>("");
+  const [isLocating, setIsLocating] = useState(false);
+  const [locationError, setLocationError] = useState<string>("");
+  const [locationRequestId, setLocationRequestId] = useState<string | null>(null);
+  const formRef = useRef<any>(null);
+  const locationTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+
+  // Check if profile already exists
+  const { data: existingProfile } = useQuery<Profile | null>({
+    queryKey: ["/api/profile"],
+    queryFn: getQueryFn({ on401: "returnNull", on404: "returnNull" }),
+    enabled: !!user,
+  });
+
+  // Listen for location messages from the mobile app
+  useEffect(() => {
+    const handleMessage = (event: MessageEvent) => {
+      if (event.data?.type === 'LOCATION_RESPONSE' && event.data.requestId === locationRequestId) {
+        // Clear the timeout since we got a response
+        if (locationTimeoutRef.current) {
+          clearTimeout(locationTimeoutRef.current);
+          locationTimeoutRef.current = null;
+        }
+
+        setIsLocating(false);
+        setLocationRequestId(null);
+
+        if (event.data.error) {
+          setLocationError("Failed to get location. Please allow location access and try again.");
+        } else if (event.data.locationString) {
+          formRef.current?.setValue("location", event.data.locationString);
+          setLocationError("");
+        } else {
+          setLocationError("Could not determine your location. Please enter manually.");
+        }
+      }
+    };
+
+    window.addEventListener('message', handleMessage);
+    return () => {
+      window.removeEventListener('message', handleMessage);
+      // Clear timeout on cleanup
+      if (locationTimeoutRef.current) {
+        clearTimeout(locationTimeoutRef.current);
+        locationTimeoutRef.current = null;
+      }
+    };
+  }, [locationRequestId]);
 
   // Weekdays for availability selection
   const weekdays = [
@@ -77,7 +133,7 @@ export default function OnboardingPage() {
       handicap: user?.handicap?.toString() || "",
       occupation: user?.occupation || "",
       gender: user?.gender || "",
-      address: user?.address || "",
+      location: user?.location || "",
       clubMembership: user?.clubMembership || "",
       bio: user?.bio || "",
       preferredCourses: [],
@@ -86,57 +142,94 @@ export default function OnboardingPage() {
     },
   });
 
+  // Store form reference for useEffect
+  useEffect(() => {
+    formRef.current = form;
+  }, [form]);
+
   const updateUserMutation = useMutation({
-    mutationFn: async (userData: Partial<typeof user>) => {
+    mutationFn: async (userData: any) => {
       const res = await apiRequest("PUT", "/api/user", userData);
       return res.json();
     },
+    onSuccess: () => {
+      // Invalidate the user query to refresh user data
+      queryClient.invalidateQueries({ queryKey: ["/api/user"] });
+    },
   });
 
-  const createProfileMutation = useMutation({
-    mutationFn: async (profileData: any) => {
-      const res = await apiRequest("POST", "/api/profile", profileData);
+  const saveProfileMutation = useMutation({
+    mutationFn: async ({ profileData, profileExists }: { profileData: any; profileExists: boolean }) => {
+      // Use PUT if profile exists, POST if it doesn't
+      const method = profileExists ? "PUT" : "POST";
+      const res = await apiRequest(method, "/api/profile", profileData);
       return res.json();
+    },
+    onSuccess: () => {
+      // Invalidate the profile query so the router knows onboarding is complete
+      queryClient.invalidateQueries({ queryKey: ["/api/profile"] });
     },
   });
 
   const handleProfileSubmit = async (values: ProfileFormValues) => {
     try {
-      // First update the user data
-      const userData = {
+      // Split the data to avoid payload size issues
+      // First update basic user data (excluding photos)
+      const basicUserData = {
         fullName: values.fullName,
         age: values.age,
         skillLevel: values.skillLevel,
         handicap: values.handicap,
         occupation: values.occupation,
         gender: values.gender,
-        address: values.address,
+        location: values.location,
         clubMembership: values.clubMembership,
-        profilePicture: profileImage,
         bio: values.bio,
       };
 
-      await updateUserMutation.mutateAsync(userData);
+      await updateUserMutation.mutateAsync(basicUserData);
 
-      // Then create the profile
+      // Then update photos separately if they exist
+      if (profilePhotos.length > 0) {
+        const photoUserData = {
+          profilePicture: profilePhotos[0] || "",
+          profilePhotos: profilePhotos,
+        };
+        await updateUserMutation.mutateAsync(photoUserData);
+      }
+
+      // Then create or update the profile based on whether it exists
       const profileData = {
         preferredCourses: selectedCourses,
         availability: selectedDays,
       };
 
-      await createProfileMutation.mutateAsync(profileData);
+      await saveProfileMutation.mutateAsync({
+        profileData,
+        profileExists: !!existingProfile
+      });
 
       toast({
-        title: "Profile created!",
+        title: "Profile saved!",
         description: "Your profile has been set up successfully.",
       });
 
       // Navigate to home page
       navigate("/");
-    } catch (error) {
+    } catch (error: any) {
+      console.error("Profile setup error:", error);
+
+      // More specific error handling
+      let errorMessage = "There was a problem setting up your profile. Please try again.";
+      if (error.message?.includes("413")) {
+        errorMessage = "Request too large. Please try with fewer or smaller photos.";
+      } else if (error.message) {
+        errorMessage = error.message;
+      }
+
       toast({
         title: "Error",
-        description: "There was a problem setting up your profile.",
+        description: errorMessage,
         variant: "destructive",
       });
     }
@@ -161,6 +254,126 @@ export default function OnboardingPage() {
     setSelectedCourses(selectedCourses.filter(c => c !== course));
   };
 
+  const getLocation = () => {
+    setIsLocating(true);
+    setLocationError("");
+
+    // Check if we're running in a WebView (mobile app)
+    const isWebView = window.ReactNativeWebView !== undefined;
+
+    if (isWebView) {
+      // Use WebView messaging to request location from native app
+      const requestId = Date.now().toString();
+      setLocationRequestId(requestId);
+
+      // Clear any existing timeout
+      if (locationTimeoutRef.current) {
+        clearTimeout(locationTimeoutRef.current);
+      }
+
+      window.ReactNativeWebView.postMessage(JSON.stringify({
+        type: 'GET_LOCATION',
+        requestId
+      }));
+
+      // Set a timeout in case the native app doesn't respond
+      locationTimeoutRef.current = setTimeout(() => {
+        if (locationRequestId === requestId) {
+          setIsLocating(false);
+          setLocationRequestId(null);
+          setLocationError("Location request timed out. Please try again.");
+        }
+        locationTimeoutRef.current = null;
+      }, 15000); // 15 second timeout
+    } else {
+      // Fallback to browser geolocation for web version
+      if (!navigator.geolocation) {
+        setLocationError("Geolocation is not supported by this browser");
+        setIsLocating(false);
+        return;
+      }
+
+      navigator.geolocation.getCurrentPosition(
+        async (position) => {
+          try {
+            const { latitude, longitude } = position.coords;
+
+            // Use OpenStreetMap Nominatim for reverse geocoding (free)
+            const response = await fetch(
+              `https://nominatim.openstreetmap.org/reverse?format=json&lat=${latitude}&lon=${longitude}&zoom=10&addressdetails=1`
+            );
+
+            if (!response.ok) {
+              throw new Error('Failed to get location data');
+            }
+
+            const data = await response.json();
+
+            // Extract city/state/country information
+            const address = data.address;
+            const city = address.city || address.town || address.village || address.municipality;
+            const state = address.state;
+            const country = address.country;
+
+            let locationString = "";
+            if (city && state) {
+              locationString = `${city}, ${state}`;
+            } else if (city) {
+              locationString = city;
+            } else if (state) {
+              locationString = state;
+            }
+
+            if (country && locationString) {
+              locationString += `, ${country}`;
+            } else if (country) {
+              locationString = country;
+            }
+
+            if (locationString) {
+              form.setValue("location", locationString);
+              setLocationError("");
+            } else {
+              setLocationError("Could not determine your location. Please enter manually.");
+            }
+          } catch (error) {
+            console.error('Error getting location:', error);
+            setLocationError("Failed to get location. Please enter manually or try again.");
+          } finally {
+            setIsLocating(false);
+          }
+        },
+        (error) => {
+          console.error('Geolocation error:', error);
+          let errorMessage = "Failed to get location. ";
+
+          switch (error.code) {
+            case error.PERMISSION_DENIED:
+              errorMessage += "Please allow location access and try again.";
+              break;
+            case error.POSITION_UNAVAILABLE:
+              errorMessage += "Location information is unavailable.";
+              break;
+            case error.TIMEOUT:
+              errorMessage += "Location request timed out.";
+              break;
+            default:
+              errorMessage += "Please enter your location manually.";
+              break;
+          }
+
+          setLocationError(errorMessage);
+          setIsLocating(false);
+        },
+        {
+          enableHighAccuracy: true,
+          timeout: 10000,
+          maximumAge: 300000 // 5 minutes
+        }
+      );
+    }
+  };
+
   return (
     <div className="min-h-screen pb-20 pt-16 bg-gray-50">
       <AppHeader title="Create Your Profile" showNotifications={false} />
@@ -173,9 +386,10 @@ export default function OnboardingPage() {
 
         <Form {...form}>
           <form onSubmit={form.handleSubmit(handleProfileSubmit)} className="space-y-6">
-            <AvatarUpload 
-              initialImage={profileImage}
-              onImageChange={setProfileImage}
+            <MultiPhotoUpload 
+              initialImages={profilePhotos}
+              onImagesChange={setProfilePhotos}
+              maxPhotos={6}
             />
 
             <div className="space-y-4">
@@ -290,16 +504,50 @@ export default function OnboardingPage() {
 
               <FormField
                 control={form.control}
-                name="address"
+                name="location"
                 render={({ field }) => (
                   <FormItem>
-                    <FormLabel>Address (Optional)</FormLabel>
-                    <FormControl>
-                      <Input placeholder="123 Main St, City, State" {...field} />
-                    </FormControl>
+                    <FormLabel>Location *</FormLabel>
+                    <div className="flex gap-2">
+                      <FormControl className="flex-1">
+                        <Input
+                          placeholder="City, State"
+                          {...field}
+                          disabled={isLocating}
+                        />
+                      </FormControl>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        onClick={getLocation}
+                        disabled={isLocating}
+                        className="shrink-0"
+                      >
+                        {isLocating ? (
+                          <>
+                            <svg className="animate-spin -ml-1 mr-2 h-4 w-4" fill="none" viewBox="0 0 24 24">
+                              <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
+                              <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+                            </svg>
+                            Locating...
+                          </>
+                        ) : (
+                          <>
+                            <svg className="h-4 w-4 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z"></path>
+                              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M15 11a3 3 0 11-6 0 3 3 0 016 0z"></path>
+                            </svg>
+                            Locate Me
+                          </>
+                        )}
+                      </Button>
+                    </div>
                     <FormDescription>
-                      Used for finding golfers near you
+                      Required for finding golfers near you. Click "Locate Me" to auto-detect your city.
                     </FormDescription>
+                    {locationError && (
+                      <p className="text-sm text-red-600">{locationError}</p>
+                    )}
                     <FormMessage />
                   </FormItem>
                 )}
@@ -422,9 +670,9 @@ export default function OnboardingPage() {
             <Button
               type="submit"
               className="w-full py-3 bg-primary text-white rounded-full font-medium shadow-md hover:bg-opacity-90 transition mt-8"
-              disabled={updateUserMutation.isPending || createProfileMutation.isPending}
+              disabled={updateUserMutation.isPending || saveProfileMutation.isPending}
             >
-              {updateUserMutation.isPending || createProfileMutation.isPending
+              {updateUserMutation.isPending || saveProfileMutation.isPending
                 ? "Saving..."
                 : "Save & Continue"}
             </Button>

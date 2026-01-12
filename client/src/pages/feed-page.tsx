@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useQuery, useMutation } from '@tanstack/react-query';
 import { AppHeader } from '@/components/ui/app-header';
 import { BottomNav } from '@/components/ui/bottom-nav';
+import { NotificationSettingsSheet } from '@/components/ui/notification-settings-sheet';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
@@ -22,6 +23,7 @@ export default function FeedPage() {
   const [courseId, setCourseId] = useState<number | null>(null);
   const [score, setScore] = useState('');
   const [playedDate, setPlayedDate] = useState('');
+  const [showNotificationSettings, setShowNotificationSettings] = useState(false);
   
   // Fetch posts
   const { data: posts = [], isLoading: postsLoading } = useQuery<PostWithUserAndCourse[]>({
@@ -93,7 +95,11 @@ export default function FeedPage() {
       playedDate: playedDate || undefined,
     });
   };
-  
+
+  const handleNotificationsClick = () => {
+    setShowNotificationSettings(true);
+  };
+
   // Filter courses based on input
   const filteredCourses = courses.filter(course => 
     course.name.toLowerCase().includes(courseName.toLowerCase())
@@ -101,7 +107,7 @@ export default function FeedPage() {
 
   return (
     <div className="min-h-screen bg-gray-50">
-      <AppHeader title="Feed" />
+      <AppHeader title="Feed" onNotificationsClick={handleNotificationsClick} />
       
       <div className="pt-16 pb-20">
         <div className="p-4">
@@ -331,7 +337,13 @@ export default function FeedPage() {
           </div>
         </DialogContent>
       </Dialog>
-      
+
+      {/* Notification settings sheet */}
+      <NotificationSettingsSheet
+        isOpen={showNotificationSettings}
+        onClose={() => setShowNotificationSettings(false)}
+      />
+
       <BottomNav />
     </div>
   );
