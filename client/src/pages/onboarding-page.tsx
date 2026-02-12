@@ -67,15 +67,19 @@ export default function OnboardingPage() {
   const [isLocating, setIsLocating] = useState(false);
   const [locationError, setLocationError] = useState<string>("");
   const [locationRequestId, setLocationRequestId] = useState<string | null>(null);
+  const [dataLoaded, setDataLoaded] = useState(false);
   const formRef = useRef<any>(null);
   const locationTimeoutRef = useRef<NodeJS.Timeout | null>(null);
 
   // Check if profile already exists
-  const { data: existingProfile } = useQuery<Profile | null>({
+  const { data: existingProfile, isLoading: profileLoading } = useQuery<Profile | null>({
     queryKey: ["/api/profile"],
     queryFn: getQueryFn({ on401: "returnNull", on404: "returnNull" }),
     enabled: !!user,
   });
+
+  // Determine if we're in edit mode (profile already exists)
+  const isEditMode = !!existingProfile;
 
   // Listen for location messages from the mobile app
   useEffect(() => {
@@ -147,6 +151,46 @@ export default function OnboardingPage() {
     formRef.current = form;
   }, [form]);
 
+  // Populate form with existing user and profile data when loaded
+  useEffect(() => {
+    if (user && !profileLoading && !dataLoaded) {
+      // Reset form values with existing user data
+      form.reset({
+        fullName: user.fullName || "",
+        age: user.age?.toString() || "",
+        skillLevel: user.skillLevel || "",
+        handicap: user.handicap?.toString() || "",
+        occupation: user.occupation || "",
+        gender: user.gender || "",
+        location: user.location || "",
+        clubMembership: user.clubMembership || "",
+        bio: user.bio || "",
+        preferredCourses: [],
+        availability: [],
+        profilePicture: user.profilePicture || "",
+      });
+
+      // Populate profile photos from user data
+      if (user.profilePhotos && Array.isArray(user.profilePhotos) && user.profilePhotos.length > 0) {
+        setProfilePhotos(user.profilePhotos);
+      } else if (user.profilePicture) {
+        setProfilePhotos([user.profilePicture]);
+      }
+
+      // Populate availability and preferred courses from profile data
+      if (existingProfile) {
+        if (existingProfile.availability && Array.isArray(existingProfile.availability)) {
+          setSelectedDays(existingProfile.availability);
+        }
+        if (existingProfile.preferredCourses && Array.isArray(existingProfile.preferredCourses)) {
+          setSelectedCourses(existingProfile.preferredCourses);
+        }
+      }
+
+      setDataLoaded(true);
+    }
+  }, [user, existingProfile, profileLoading, dataLoaded, form]);
+
   const updateUserMutation = useMutation({
     mutationFn: async (userData: any) => {
       const res = await apiRequest("PUT", "/api/user", userData);
@@ -189,14 +233,12 @@ export default function OnboardingPage() {
 
       await updateUserMutation.mutateAsync(basicUserData);
 
-      // Then update photos separately if they exist
-      if (profilePhotos.length > 0) {
-        const photoUserData = {
-          profilePicture: profilePhotos[0] || "",
-          profilePhotos: profilePhotos,
-        };
-        await updateUserMutation.mutateAsync(photoUserData);
-      }
+      // Then update photos separately (include even if empty to allow clearing photos)
+      const photoUserData = {
+        profilePicture: profilePhotos.length > 0 ? profilePhotos[0] : "",
+        profilePhotos: profilePhotos,
+      };
+      await updateUserMutation.mutateAsync(photoUserData);
 
       // Then create or update the profile based on whether it exists
       const profileData = {
@@ -210,12 +252,14 @@ export default function OnboardingPage() {
       });
 
       toast({
-        title: "Profile saved!",
-        description: "Your profile has been set up successfully.",
+        title: isEditMode ? "Profile updated!" : "Profile saved!",
+        description: isEditMode 
+          ? "Your profile changes have been saved successfully."
+          : "Your profile has been set up successfully.",
       });
 
-      // Navigate to home page
-      navigate("/");
+      // Navigate to profile page if editing, home page if creating
+      navigate(isEditMode ? "/profile" : "/");
     } catch (error: any) {
       console.error("Profile setup error:", error);
 
@@ -252,6 +296,26 @@ export default function OnboardingPage() {
 
   const removeCourse = (course: string) => {
     setSelectedCourses(selectedCourses.filter(c => c !== course));
+  };
+
+  const handleFormKeyDown = (e: React.KeyboardEvent<HTMLFormElement>) => {
+    // Prevent form submission on Enter key press
+    // Allow Enter to work normally in course input (for adding courses) and bio textarea (for line breaks)
+    if (e.key === "Enter") {
+      const target = e.target as HTMLElement;
+      
+      // Check if the target is the course input field (has placeholder "Search for courses")
+      const isCourseInput = target.tagName === "INPUT" && 
+        (target as HTMLInputElement).placeholder === "Search for courses";
+      
+      // Check if the target is the bio textarea
+      const isBioTextarea = target.tagName === "TEXTAREA";
+      
+      // Only prevent default if it's NOT the course input or bio textarea
+      if (!isCourseInput && !isBioTextarea) {
+        e.preventDefault();
+      }
+    }
   };
 
   const getLocation = () => {
@@ -376,16 +440,26 @@ export default function OnboardingPage() {
 
   return (
     <div className="min-h-screen pb-20 pt-16 bg-gray-50">
-      <AppHeader title="Create Your Profile" showNotifications={false} />
+      <AppHeader title={isEditMode ? "Edit Profile" : "Create Your Profile"} showNotifications={false} />
 
       <div className="px-5 py-4">
         <div className="mb-6">
-          <h2 className="text-2xl font-montserrat font-bold text-primary mb-2">Create Your Profile</h2>
-          <p className="text-gray-500">Tell us about your golf game to find the perfect partners</p>
+          <h2 className="text-2xl font-montserrat font-bold text-primary mb-2">
+            {isEditMode ? "Edit Your Profile" : "Create Your Profile"}
+          </h2>
+          <p className="text-gray-500">
+            {isEditMode 
+              ? "Update your profile information to help golfers find you" 
+              : "Tell us about your golf game to find the perfect partners"}
+          </p>
         </div>
 
         <Form {...form}>
-          <form onSubmit={form.handleSubmit(handleProfileSubmit)} className="space-y-6">
+          <form 
+            onSubmit={form.handleSubmit(handleProfileSubmit)} 
+            onKeyDown={handleFormKeyDown}
+            className="space-y-6"
+          >
             <MultiPhotoUpload 
               initialImages={profilePhotos}
               onImagesChange={setProfilePhotos}
@@ -429,7 +503,7 @@ export default function OnboardingPage() {
                       <FormLabel>Skill Level</FormLabel>
                       <Select 
                         onValueChange={field.onChange}
-                        defaultValue={field.value}
+                        value={field.value}
                       >
                         <FormControl>
                           <SelectTrigger>
@@ -484,7 +558,7 @@ export default function OnboardingPage() {
                     <FormLabel>Gender</FormLabel>
                     <Select 
                       onValueChange={field.onChange}
-                      defaultValue={field.value}
+                      value={field.value}
                     >
                       <FormControl>
                         <SelectTrigger>
@@ -674,7 +748,7 @@ export default function OnboardingPage() {
             >
               {updateUserMutation.isPending || saveProfileMutation.isPending
                 ? "Saving..."
-                : "Save & Continue"}
+                : isEditMode ? "Update Profile" : "Save & Continue"}
             </Button>
           </form>
         </Form>

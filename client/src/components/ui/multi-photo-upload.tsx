@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useRef, useState, useEffect } from "react";
 import { Camera, X, Plus } from "lucide-react";
 
 interface MultiPhotoUploadProps {
@@ -14,6 +14,21 @@ export function MultiPhotoUpload({
 }: MultiPhotoUploadProps) {
   const [photos, setPhotos] = useState<string[]>(initialImages);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const prevInitialImagesRef = useRef<string[]>([]);
+
+  // Sync with initialImages when they change (e.g., after async data load)
+  useEffect(() => {
+    // Check if initialImages actually changed (not just a new array reference)
+    const prevImages = prevInitialImagesRef.current;
+    const imagesChanged = initialImages.length !== prevImages.length ||
+      initialImages.some((img, i) => img !== prevImages[i]);
+    
+    if (imagesChanged && initialImages.length > 0) {
+      setPhotos(initialImages);
+    }
+    
+    prevInitialImagesRef.current = initialImages;
+  }, [initialImages]);
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files) {

@@ -8,6 +8,17 @@ import { Badge } from '@/components/ui/badge';
 import { Users, X } from 'lucide-react';
 import { apiRequest } from '@/lib/queryClient';
 
+// Participant can be either a real user or an invited participant
+interface Participant {
+  id: number | string;
+  fullName: string;
+  profilePicture?: string | null;
+  handicap?: number | null;
+  skillLevel?: string | null;
+  location?: string | null;
+  isInvited?: boolean;
+}
+
 interface TeeTimeParticipantsSheetProps {
   teeTime: TeeTimeWithCourse;
   isOpen: boolean;
@@ -15,8 +26,8 @@ interface TeeTimeParticipantsSheetProps {
 }
 
 export function TeeTimeParticipantsSheet({ teeTime, isOpen, onClose }: TeeTimeParticipantsSheetProps) {
-  // Fetch participants
-  const { data: participants = [], isLoading } = useQuery<UserWithProfile[]>({
+  // Fetch participants (includes both real users and invited participants)
+  const { data: participants = [], isLoading } = useQuery<Participant[]>({
     queryKey: [`/api/tee-times/${teeTime.id}/participants`],
     enabled: isOpen && !!teeTime.id,
   });
@@ -84,9 +95,16 @@ export function TeeTimeParticipantsSheet({ teeTime, isOpen, onClose }: TeeTimePa
                   </Avatar>
 
                   <div className="flex-1 min-w-0">
-                    <h4 className="font-medium text-gray-900 truncate">
-                      {participant.fullName}
-                    </h4>
+                    <div className="flex items-center gap-2">
+                      <h4 className="font-medium text-gray-900 truncate">
+                        {participant.fullName}
+                      </h4>
+                      {participant.isInvited && (
+                        <Badge className="text-xs bg-purple-100 text-purple-700">
+                          Invited
+                        </Badge>
+                      )}
+                    </div>
                     <div className="flex items-center space-x-2 mt-1">
                       {participant.handicap && (
                         <span className="text-sm text-gray-600">

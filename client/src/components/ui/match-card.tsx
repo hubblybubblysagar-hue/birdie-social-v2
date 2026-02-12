@@ -7,9 +7,10 @@ interface MatchCardProps {
   unreadCount: number;
   onOpen: () => void;
   onTeeTime: () => void;
+  onProfileClick?: (profile: PublicProfile) => void;
 }
 
-export function MatchCard({ match, profile, lastMessage, unreadCount, onOpen, onTeeTime }: MatchCardProps) {
+export function MatchCard({ match, profile, lastMessage, unreadCount, onOpen, onTeeTime, onProfileClick }: MatchCardProps) {
   if (!profile) return null;
 
   const displayName = profile.fullName || profile.name;
@@ -36,12 +37,23 @@ export function MatchCard({ match, profile, lastMessage, unreadCount, onOpen, on
       <div className="flex items-center p-3">
         {/* Profile Picture */}
         <div className="flex-shrink-0 mr-3">
-          <img
-            src={profilePhoto || `https://ui-avatars.com/api/?name=${displayName}&background=random`}
-            alt={`${displayName}'s photo`}
-            className="w-12 h-12 rounded-full object-cover"
-            loading="lazy"
-          />
+          <button
+            onClick={(e) => {
+              e.stopPropagation();
+              if (profile && onProfileClick) {
+                onProfileClick(profile);
+              }
+            }}
+            className="focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-2 rounded-full"
+            aria-label={`View ${displayName}'s profile`}
+          >
+            <img
+              src={profilePhoto || `https://ui-avatars.com/api/?name=${displayName}&background=random`}
+              alt={`${displayName}'s photo`}
+              className="w-12 h-12 rounded-full object-cover hover:opacity-80 transition-opacity"
+              loading="lazy"
+            />
+          </button>
         </div>
 
         {/* Content */}

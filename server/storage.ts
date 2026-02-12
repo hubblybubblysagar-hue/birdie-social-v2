@@ -7,7 +7,12 @@ import {
   messages, type Message, type InsertMessage,
   teeTimeMessages, type TeeTimeMessage, type InsertTeeTimeMessage,
   teeTimes, type TeeTime, type InsertTeeTime,
-  posts, type Post, type InsertPost
+  posts, type Post, type InsertPost,
+  notifications, type Notification, type InsertNotification,
+  comments, type Comment, type InsertComment,
+  likes, type Like, type InsertLike,
+  notificationPreferences, type NotificationPreferences, type InsertNotificationPreferences,
+  pushTokens, type PushToken, type InsertPushToken
 } from "@shared/schema";
 import session from "express-session";
 import createMemoryStore from "memorystore";
@@ -61,6 +66,38 @@ export interface IStorage {
   getPosts(): Promise<Post[]>;
   getUserPosts(userId: number): Promise<Post[]>;
   createPost(post: InsertPost): Promise<Post>;
+  updatePost(id: number, post: Partial<Post>): Promise<Post | undefined>;
+  deletePost(id: number): Promise<boolean>;
+  
+  // Notification methods
+  getNotifications(userId: number): Promise<Notification[]>;
+  createNotification(notification: InsertNotification): Promise<Notification>;
+  markNotificationRead(id: number): Promise<Notification | undefined>;
+  
+  // Friends (matches) methods
+  getFriends(userId: number): Promise<User[]>;
+  
+  // Comment methods
+  getComments(postId: number): Promise<Comment[]>;
+  createComment(comment: InsertComment): Promise<Comment>;
+  getCommentCount(postId: number): Promise<number>;
+  
+  // Like methods
+  getLikes(postId: number): Promise<Like[]>;
+  createLike(like: InsertLike): Promise<Like>;
+  deleteLike(postId: number, userId: number): Promise<boolean>;
+  getLikeCount(postId: number): Promise<number>;
+  hasUserLiked(postId: number, userId: number): Promise<boolean>;
+  
+  // Notification preferences methods
+  getNotificationPreferences(userId: number): Promise<NotificationPreferences | undefined>;
+  upsertNotificationPreferences(userId: number, prefs: Partial<InsertNotificationPreferences>): Promise<NotificationPreferences>;
+  
+  // Push token methods
+  getPushTokens(userId: number): Promise<PushToken[]>;
+  createPushToken(token: InsertPushToken): Promise<PushToken>;
+  deletePushToken(token: string): Promise<boolean>;
+  deactivatePushToken(token: string): Promise<boolean>;
   
   // Session store
   sessionStore: session.SessionStore;
@@ -76,6 +113,11 @@ export class MemStorage implements IStorage {
   private teeTimeMessages: Map<number, TeeTimeMessage>;
   private teeTimes: Map<number, TeeTime>;
   private posts: Map<number, Post>;
+  private notifications: Map<number, Notification>;
+  private comments: Map<number, Comment>;
+  private likes: Map<number, Like>;
+  private notificationPreferences: Map<number, NotificationPreferences>;
+  private pushTokens: Map<number, PushToken>;
 
   currentUserId: number;
   currentProfileId: number;
@@ -86,6 +128,11 @@ export class MemStorage implements IStorage {
   currentTeeTimeMessageId: number;
   currentTeeTimeId: number;
   currentPostId: number;
+  currentNotificationId: number;
+  currentCommentId: number;
+  currentLikeId: number;
+  currentNotificationPreferencesId: number;
+  currentPushTokenId: number;
   
   sessionStore: session.SessionStore;
 
@@ -99,6 +146,11 @@ export class MemStorage implements IStorage {
     this.teeTimeMessages = new Map();
     this.teeTimes = new Map();
     this.posts = new Map();
+    this.notifications = new Map();
+    this.comments = new Map();
+    this.likes = new Map();
+    this.notificationPreferences = new Map();
+    this.pushTokens = new Map();
 
     this.currentUserId = 1;
     this.currentProfileId = 1;
@@ -109,6 +161,11 @@ export class MemStorage implements IStorage {
     this.currentTeeTimeMessageId = 1;
     this.currentTeeTimeId = 1;
     this.currentPostId = 1;
+    this.currentNotificationId = 1;
+    this.currentCommentId = 1;
+    this.currentLikeId = 1;
+    this.currentNotificationPreferencesId = 1;
+    this.currentPushTokenId = 1;
     
     this.sessionStore = new MemoryStore({
       checkPeriod: 86400000, // 24 hours
@@ -746,9 +803,254 @@ export class MemStorage implements IStorage {
   async createPost(post: InsertPost): Promise<Post> {
     const id = this.currentPostId++;
     const createdAt = new Date();
-    const newPost: Post = { ...post, id, createdAt };
+    const newPost: Post = { 
+      ...post, 
+      id, 
+      createdAt,
+      taggedUserIds: post.taggedUserIds ?? null,
+      imageUrls: post.imageUrls ?? null,
+    };
     this.posts.set(id, newPost);
     return newPost;
+  }
+  
+  async updatePost(id: number, postUpdate: Partial<Post>): Promise<Post | undefined> {
+    const existingPost = this.posts.get(id);
+    if (!existingPost) return undefined;
+    
+    const updatedPost: Post = {
+      ...existingPost,
+      ...postUpdate,
+      id, // Ensure id doesn't change
+      createdAt: existingPost.createdAt, // Preserve creation date
+    };
+    this.posts.set(id, updatedPost);
+    return updatedPost;
+  }
+  
+  async deletePost(id: number): Promise<boolean> {
+    const existed = this.posts.has(id);
+    this.posts.delete(id);
+    // Also delete associated comments and likes
+    for (const [commentId, comment] of this.comments) {
+      if (comment.postId === id) {
+        this.comments.delete(commentId);
+      }
+    }
+    for (const [likeId, like] of this.likes) {
+      if (like.postId === id) {
+        this.likes.delete(likeId);
+      }
+    }
+    return existed;
+  }
+  
+  // Notification methods
+  async getNotifications(userId: number): Promise<Notification[]> {
+    return Array.from(this.notifications.values())
+      .filter((notification) => notification.userId === userId)
+      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+  }
+  
+  async createNotification(notification: InsertNotification): Promise<Notification> {
+    const id = this.currentNotificationId++;
+    const createdAt = new Date();
+    const newNotification: Notification = { 
+      ...notification, 
+      id, 
+      createdAt,
+      isRead: false,
+      postId: notification.postId ?? null,
+      fromUserId: notification.fromUserId ?? null,
+    };
+    this.notifications.set(id, newNotification);
+    return newNotification;
+  }
+  
+  async markNotificationRead(id: number): Promise<Notification | undefined> {
+    const notification = this.notifications.get(id);
+    if (!notification) return undefined;
+    
+    const updatedNotification: Notification = { ...notification, isRead: true };
+    this.notifications.set(id, updatedNotification);
+    return updatedNotification;
+  }
+  
+  // Friends (matches) methods - returns users who have matched with the given user
+  async getFriends(userId: number): Promise<User[]> {
+    const userMatches = await this.getMatches(userId);
+    const friendIds = userMatches
+      .filter(match => match.status === "active")
+      .map(match => match.user1Id === userId ? match.user2Id : match.user1Id);
+    
+    const friends: User[] = [];
+    for (const friendId of friendIds) {
+      const user = await this.getUser(friendId);
+      if (user) {
+        friends.push(user);
+      }
+    }
+    return friends;
+  }
+  
+  // Comment methods
+  async getComments(postId: number): Promise<Comment[]> {
+    return Array.from(this.comments.values())
+      .filter((comment) => comment.postId === postId)
+      .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
+  }
+  
+  async createComment(comment: InsertComment): Promise<Comment> {
+    const id = this.currentCommentId++;
+    const createdAt = new Date();
+    const newComment: Comment = { ...comment, id, createdAt };
+    this.comments.set(id, newComment);
+    return newComment;
+  }
+  
+  async getCommentCount(postId: number): Promise<number> {
+    return Array.from(this.comments.values())
+      .filter((comment) => comment.postId === postId).length;
+  }
+  
+  // Like methods
+  async getLikes(postId: number): Promise<Like[]> {
+    return Array.from(this.likes.values())
+      .filter((like) => like.postId === postId);
+  }
+  
+  async createLike(like: InsertLike): Promise<Like> {
+    // Check if already liked
+    const existing = Array.from(this.likes.values())
+      .find((l) => l.postId === like.postId && l.userId === like.userId);
+    if (existing) {
+      return existing;
+    }
+    
+    const id = this.currentLikeId++;
+    const createdAt = new Date();
+    const newLike: Like = { ...like, id, createdAt };
+    this.likes.set(id, newLike);
+    return newLike;
+  }
+  
+  async deleteLike(postId: number, userId: number): Promise<boolean> {
+    const like = Array.from(this.likes.values())
+      .find((l) => l.postId === postId && l.userId === userId);
+    if (like) {
+      this.likes.delete(like.id);
+      return true;
+    }
+    return false;
+  }
+  
+  async getLikeCount(postId: number): Promise<number> {
+    return Array.from(this.likes.values())
+      .filter((like) => like.postId === postId).length;
+  }
+  
+  async hasUserLiked(postId: number, userId: number): Promise<boolean> {
+    return Array.from(this.likes.values())
+      .some((like) => like.postId === postId && like.userId === userId);
+  }
+  
+  // Notification preferences methods
+  async getNotificationPreferences(userId: number): Promise<NotificationPreferences | undefined> {
+    return Array.from(this.notificationPreferences.values())
+      .find((prefs) => prefs.userId === userId);
+  }
+  
+  async upsertNotificationPreferences(userId: number, prefs: Partial<InsertNotificationPreferences>): Promise<NotificationPreferences> {
+    const existing = await this.getNotificationPreferences(userId);
+    
+    if (existing) {
+      // Update existing preferences
+      const updated: NotificationPreferences = {
+        ...existing,
+        ...prefs,
+        userId, // Ensure userId stays the same
+        updatedAt: new Date(),
+      };
+      this.notificationPreferences.set(existing.id, updated);
+      return updated;
+    }
+    
+    // Create new preferences
+    const id = this.currentNotificationPreferencesId++;
+    const newPrefs: NotificationPreferences = {
+      id,
+      userId,
+      newMatches: prefs.newMatches ?? true,
+      newMessages: prefs.newMessages ?? true,
+      teeTimeInvitations: prefs.teeTimeInvitations ?? true,
+      profileInteractions: prefs.profileInteractions ?? true,
+      appNotifications: prefs.appNotifications ?? false,
+      updatedAt: new Date(),
+    };
+    this.notificationPreferences.set(id, newPrefs);
+    return newPrefs;
+  }
+  
+  // Push token methods
+  async getPushTokens(userId: number): Promise<PushToken[]> {
+    return Array.from(this.pushTokens.values())
+      .filter((token) => token.userId === userId && token.isActive);
+  }
+  
+  async createPushToken(tokenData: InsertPushToken): Promise<PushToken> {
+    // Check if token already exists
+    const existing = Array.from(this.pushTokens.values())
+      .find((t) => t.token === tokenData.token);
+    
+    if (existing) {
+      // Update existing token with new user and mark as active
+      const updated: PushToken = {
+        ...existing,
+        userId: tokenData.userId,
+        isActive: true,
+        lastUsedAt: new Date(),
+      };
+      this.pushTokens.set(existing.id, updated);
+      return updated;
+    }
+    
+    // Create new token
+    const id = this.currentPushTokenId++;
+    const newToken: PushToken = {
+      id,
+      userId: tokenData.userId,
+      token: tokenData.token,
+      platform: tokenData.platform,
+      deviceInfo: tokenData.deviceInfo ?? null,
+      isActive: true,
+      createdAt: new Date(),
+      lastUsedAt: new Date(),
+    };
+    this.pushTokens.set(id, newToken);
+    return newToken;
+  }
+  
+  async deletePushToken(token: string): Promise<boolean> {
+    const existing = Array.from(this.pushTokens.values())
+      .find((t) => t.token === token);
+    
+    if (existing) {
+      this.pushTokens.delete(existing.id);
+      return true;
+    }
+    return false;
+  }
+  
+  async deactivatePushToken(token: string): Promise<boolean> {
+    const existing = Array.from(this.pushTokens.values())
+      .find((t) => t.token === token);
+    
+    if (existing) {
+      const updated: PushToken = { ...existing, isActive: false };
+      this.pushTokens.set(existing.id, updated);
+      return true;
+    }
+    return false;
   }
 }
 

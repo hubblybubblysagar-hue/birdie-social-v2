@@ -14,11 +14,13 @@ import { NotificationSettingsSheet } from '@/components/ui/notification-settings
 import { FilterButton, FilterOptions } from '@/components/ui/filter-button';
 import { Button } from '@/components/ui/button';
 import { useAuth } from '@/hooks/use-auth';
+import { useNotifications } from '@/hooks/use-notifications';
 import { useChatStore } from '@/stores/chatStore';
 import { getMockProfiles } from '@/mocks/chat.mock';
 
 export default function HomePage() {
   const { user } = useAuth();
+  const { notifyNewMatch } = useNotifications();
 
   // Load initial index from localStorage
   const [currentIndex, setCurrentIndex] = useState(() => {
@@ -203,6 +205,12 @@ export default function HomePage() {
         if (matchedProfile) {
           setMatchedUser(matchedProfile);
           setShowMatch(true);
+          
+          // Send push notification for the new match
+          notifyNewMatch(
+            matchedProfile.fullName || matchedProfile.username,
+            data.match.id
+          );
         }
       }
       queryClient.invalidateQueries({ queryKey: ['mock-matches'] });

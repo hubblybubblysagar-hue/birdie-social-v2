@@ -10,7 +10,7 @@ import { apiRequest, queryClient } from '@/lib/queryClient';
 import { PostWithUserAndCourse } from '@/client/src/types';
 import { Profile } from '@shared/schema';
 import { useAuth } from '@/hooks/use-auth';
-import { Settings, MapPin, Crown } from 'lucide-react';
+import { Settings, Crown } from 'lucide-react';
 import { useToast } from '@/hooks/use-toast';
 
 export default function ProfilePage() {
@@ -25,9 +25,9 @@ export default function ProfilePage() {
     enabled: !!user,
   });
   
-  // Fetch user posts
+  // Fetch user posts (for KPI calculations)
   const { data: posts = [] } = useQuery<PostWithUserAndCourse[]>({
-    queryKey: ['/api/users', user?.id, 'posts'],
+    queryKey: [`/api/users/${user?.id}/posts`],
     enabled: !!user,
   });
   
@@ -36,11 +36,10 @@ export default function ProfilePage() {
     logoutMutation.mutate();
   };
   
-  // Calculate stats
+  // Calculate stats from posts (feed data)
   const stats = {
-    matches: 24, // In a real app, these would be calculated from actual data
-    rounds: posts.length,
-    courses: [...new Set(posts.filter(post => post.courseId).map(post => post.courseId))].length,
+    rounds: posts.length, // Total number of posts = rounds played
+    courses: [...new Set(posts.filter(post => post.courseId).map(post => post.courseId))].length, // Unique courses tagged
   };
   
   // Favorite courses (derived from posts)
@@ -62,30 +61,34 @@ export default function ProfilePage() {
       return acc;
     }, {} as Record<number, { course: NonNullable<PostWithUserAndCourse['course']>, count: number, bestScore: number }>);
   
-  const favoriteCourses = Object.values(courseCounts)
-    .sort((a, b) => b.count - a.count)
-    .slice(0, 2);
+  // Get single favorite course (most frequently tagged)
+  const favoriteCourse = Object.values(courseCounts)
+    .sort((a, b) => b.count - a.count)[0] || null;
   
-  // Recent rounds
-  const recentRounds = posts
+  // Most recent round (latest post with course and score)
+  const recentRoundPost = posts
     .filter(post => post.courseId && post.course && post.score)
-    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
-    .slice(0, 2)
-    .map(post => ({
-      courseName: post.course!.name,
-      score: post.score!,
-      date: post.playedDate || post.createdAt,
-    }));
+    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())[0];
   
-  // Calculate golf stats
+  const recentRound = recentRoundPost ? {
+    courseName: recentRoundPost.course!.name,
+    score: recentRoundPost.score!,
+    date: recentRoundPost.playedDate || recentRoundPost.createdAt,
+  } : null;
+  
+  // Calculate golf stats from posts (feed data)
+  const currentYear = new Date().getFullYear();
+  const postsWithScores = posts.filter(post => post.score);
+  
   const golfStats = {
-    handicap: user?.handicap || 12.4,
-    avgScore: posts.filter(post => post.score).reduce((sum, post) => sum + (post.score || 0), 0) / 
-      (posts.filter(post => post.score).length || 1),
-    bestRound: posts.filter(post => post.score).reduce((best, post) => 
-      Math.min(best, post.score || Infinity), Infinity),
+    avgScore: postsWithScores.length > 0 
+      ? postsWithScores.reduce((sum, post) => sum + (post.score || 0), 0) / postsWithScores.length
+      : null, // null indicates no data
+    bestRound: postsWithScores.length > 0
+      ? Math.min(...postsWithScores.map(post => post.score!))
+      : null, // null indicates no data
     roundsThisYear: posts.filter(post =>
-      post.createdAt && new Date(post.createdAt).getFullYear() === new Date().getFullYear()
+      post.createdAt && new Date(post.createdAt).getFullYear() === currentYear
     ).length,
   };
 
@@ -123,11 +126,7 @@ export default function ProfilePage() {
             {user?.handicap && user?.skillLevel ? ' • ' : ''}
             {user?.skillLevel || ''}
           </p>
-          <div className="flex justify-center space-x-4 mt-2">
-            <div className="text-center">
-              <p className="font-bold">{stats.matches}</p>
-              <p className="text-xs text-gray-500">Matches</p>
-            </div>
+          <div className="flex justify-center space-x-6 mt-2">
             <div className="text-center">
               <p className="font-bold">{stats.rounds}</p>
               <p className="text-xs text-gray-500">Rounds</p>
@@ -158,89 +157,73 @@ export default function ProfilePage() {
             
             <div className="border-b border-gray-200 pb-4 mb-4">
               <h3 className="font-montserrat font-bold mb-3">Golf Stats</h3>
-              <div className="grid grid-cols-2 gap-4">
-                <div className="bg-gray-100 rounded-lg p-3 text-center">
-                  <p className="text-xs text-gray-500 mb-1">Handicap</p>
-                  <p className="text-xl font-bold text-primary">{golfStats.handicap}</p>
-                </div>
+              <div className="grid grid-cols-3 gap-3">
                 <div className="bg-gray-100 rounded-lg p-3 text-center">
                   <p className="text-xs text-gray-500 mb-1">Avg. Score</p>
-                  <p className="text-xl font-bold text-primary">{Math.round(golfStats.avgScore)}</p>
+                  <p className="text-xl font-bold text-primary">
+                    {golfStats.avgScore !== null ? Math.round(golfStats.avgScore) : '—'}
+                  </p>
                 </div>
                 <div className="bg-gray-100 rounded-lg p-3 text-center">
                   <p className="text-xs text-gray-500 mb-1">Best Round</p>
                   <p className="text-xl font-bold text-primary">
-                    {golfStats.bestRound === Infinity ? 'N/A' : golfStats.bestRound}
+                    {golfStats.bestRound !== null ? golfStats.bestRound : '—'}
                   </p>
                 </div>
                 <div className="bg-gray-100 rounded-lg p-3 text-center">
-                  <p className="text-xs text-gray-500 mb-1">Rounds in {new Date().getFullYear()}</p>
+                  <p className="text-xs text-gray-500 mb-1">Rounds in {currentYear}</p>
                   <p className="text-xl font-bold text-primary">{golfStats.roundsThisYear}</p>
                 </div>
               </div>
             </div>
             
             <div className="mb-4">
-              <div className="flex justify-between items-center mb-3">
-                <h3 className="font-montserrat font-bold">Favorite Courses</h3>
-                <Button variant="link" className="text-sm text-primary font-medium p-0">View All</Button>
-              </div>
-              <div className="space-y-3">
-                {favoriteCourses.length > 0 ? (
-                  favoriteCourses.map(({ course, count, bestScore }) => (
-                    <div key={course.id} className="bg-gray-100 rounded-lg p-3 flex items-center">
-                      <div className="w-14 h-14 rounded-lg overflow-hidden mr-3">
-                        <img 
-                          src={course.imageUrl || `https://via.placeholder.com/80?text=${encodeURIComponent(course.name)}`} 
-                          alt={course.name} 
-                          className="w-full h-full object-cover" 
-                        />
-                      </div>
-                      <div className="flex-1">
-                        <h4 className="font-medium">{course.name}</h4>
-                        <p className="text-xs text-gray-500">Played {count} times</p>
-                      </div>
-                      {bestScore !== Infinity && (
-                        <span className="text-xs bg-primary bg-opacity-10 text-primary px-2 py-1 rounded-full">
-                          Best: {bestScore}
-                        </span>
-                      )}
-                    </div>
-                  ))
-                ) : (
-                  <div className="bg-gray-100 rounded-lg p-6 text-center">
-                    <p className="text-gray-500">You haven't played any courses yet.</p>
+              <h3 className="font-montserrat font-bold mb-3">Favorite Course</h3>
+              {favoriteCourse ? (
+                <div className="bg-gray-100 rounded-lg p-3 flex items-center">
+                  <div className="w-14 h-14 rounded-lg overflow-hidden mr-3">
+                    <img 
+                      src={favoriteCourse.course.imageUrl || `https://via.placeholder.com/80?text=${encodeURIComponent(favoriteCourse.course.name)}`} 
+                      alt={favoriteCourse.course.name} 
+                      className="w-full h-full object-cover" 
+                    />
                   </div>
-                )}
-              </div>
+                  <div className="flex-1">
+                    <h4 className="font-medium">{favoriteCourse.course.name}</h4>
+                    <p className="text-xs text-gray-500">Played {favoriteCourse.count} time{favoriteCourse.count !== 1 ? 's' : ''}</p>
+                  </div>
+                  {favoriteCourse.bestScore !== Infinity && (
+                    <span className="text-xs bg-primary bg-opacity-10 text-primary px-2 py-1 rounded-full">
+                      Best: {favoriteCourse.bestScore}
+                    </span>
+                  )}
+                </div>
+              ) : (
+                <div className="bg-gray-100 rounded-lg p-6 text-center">
+                  <p className="text-gray-500">Post a round with a course tagged to see your favorite!</p>
+                </div>
+              )}
             </div>
             
             <div className="mb-4">
-              <div className="flex justify-between items-center mb-3">
-                <h3 className="font-montserrat font-bold">Recent Rounds</h3>
-                <Button variant="link" className="text-sm text-primary font-medium p-0">View All</Button>
-              </div>
-              <div className="space-y-3">
-                {recentRounds.length > 0 ? (
-                  recentRounds.map((round, index) => (
-                    <div key={index} className="bg-gray-100 rounded-lg p-3">
-                      <div className="flex justify-between items-start mb-1">
-                        <h4 className="font-medium">{round.courseName}</h4>
-                        <span className="text-xs bg-primary bg-opacity-10 text-primary px-2 py-1 rounded-full">
-                          {round.score}
-                        </span>
-                      </div>
-                      <p className="text-xs text-gray-500">
-                        {new Date(round.date).toLocaleDateString()}
-                      </p>
-                    </div>
-                  ))
-                ) : (
-                  <div className="bg-gray-100 rounded-lg p-6 text-center">
-                    <p className="text-gray-500">No rounds recorded yet.</p>
+              <h3 className="font-montserrat font-bold mb-3">Recent Round</h3>
+              {recentRound ? (
+                <div className="bg-gray-100 rounded-lg p-3">
+                  <div className="flex justify-between items-start mb-1">
+                    <h4 className="font-medium">{recentRound.courseName}</h4>
+                    <span className="text-xs bg-primary bg-opacity-10 text-primary px-2 py-1 rounded-full">
+                      {recentRound.score}
+                    </span>
                   </div>
-                )}
-              </div>
+                  <p className="text-xs text-gray-500">
+                    {new Date(recentRound.date).toLocaleDateString()}
+                  </p>
+                </div>
+              ) : (
+                <div className="bg-gray-100 rounded-lg p-6 text-center">
+                  <p className="text-gray-500">Post a round with your score to see it here!</p>
+                </div>
+              )}
             </div>
             
             <div className="border-t border-gray-200 pt-4">

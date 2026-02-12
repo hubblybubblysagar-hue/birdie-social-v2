@@ -42,4 +42,10 @@ export interface Message {
     status: 'pending' | 'accepted' | 'declined' | 'countered';
     proposedBy: string;
   };
+  friendRequest?: {
+    id: string;
+    requesterId: string;
+    requesterName: string;
+    status: 'pending' | 'accepted' | 'declined';
+  };
 }

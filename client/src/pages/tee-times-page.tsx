@@ -12,18 +12,27 @@ import { apiRequest, queryClient } from '@/lib/queryClient';
 import { TeeTimeWithCourse } from '@/types';
 import { Course } from '@shared/schema';
 import { useAuth } from '@/hooks/use-auth';
-import { Calendar, X } from 'lucide-react';
+import { useNotifications } from '@/hooks/use-notifications';
+import { Calendar, X, Users, Plus, Search } from 'lucide-react';
 import { useToast } from '@/hooks/use-toast';
+import { useChatStore } from '@/stores/chatStore';
 
 export default function TeeTimesPage() {
   const { user } = useAuth();
   const { toast } = useToast();
+  const { notifyTeeTimeInvitation } = useNotifications();
   const [selectedCourseId, setSelectedCourseId] = useState<number | null>(null);
   const [teeDate, setTeeDate] = useState<string>('');
   const [courseSearchQuery, setCourseSearchQuery] = useState('');
+  const [friendSearchQuery, setFriendSearchQuery] = useState('');
+  const [selectedFriends, setSelectedFriends] = useState<string[]>([]);
   const [showNotificationSettings, setShowNotificationSettings] = useState(false);
   const [chatTeeTime, setChatTeeTime] = useState<TeeTimeWithCourse | null>(null);
   const [participantsTeeTime, setParticipantsTeeTime] = useState<TeeTimeWithCourse | null>(null);
+
+  // Use chat store to access friends
+  const chatStore = useChatStore(user?.id?.toString() || 'current-user');
+  const { friends } = chatStore;
   
   // Fetch tee times
   const { data: teeTimes = [], isLoading: teeTimesLoading } = useQuery<TeeTimeWithCourse[]>({
@@ -38,23 +47,67 @@ export default function TeeTimesPage() {
   
   // Create tee time mutation
   const createTeeTimeMutation = useMutation({
-    mutationFn: async (data: { courseId: number, date: string, participants: number[] }) => {
-      const res = await apiRequest('POST', '/api/tee-times', {
-        ...data,
+    mutationFn: async (data: { courseId?: number, courseName?: string, date: string, participants: number[], invitedFriendIds?: string[] }) => {
+      console.log('Sending tee time data:', data);
+      const requestData: {
+        courseId?: number;
+        courseName?: string;
+        date: string;
+        participants: number[];
+        status: string;
+      } = {
+        courseId: data.courseId,
+        courseName: data.courseName,
+        date: data.date,
+        participants: data.participants,
         status: 'pending'
-      });
-      return res.json();
+      };
+
+      // Avoid sending null/empty values that fail server validation
+      if (requestData.courseId == null) {
+        delete requestData.courseId;
+      }
+      if (!requestData.courseName || requestData.courseName.trim().length === 0) {
+        delete requestData.courseName;
+      }
+
+      console.log('Full request data:', requestData);
+      const res = await apiRequest('POST', '/api/tee-times', requestData);
+      const result = await res.json();
+      
+      // Return both the result and the original data for notification purposes
+      return { teeTime: result, originalData: data };
     },
-    onSuccess: () => {
+    onSuccess: ({ teeTime, originalData }) => {
       toast({
         title: "Tee time created!",
         description: "Your tee time has been scheduled.",
       });
       queryClient.invalidateQueries({ queryKey: ['/api/tee-times'] });
-      
+
+      // Send push notifications to invited friends
+      if (originalData.invitedFriendIds && originalData.invitedFriendIds.length > 0) {
+        const inviterName = user?.fullName || user?.username || 'Someone';
+        const courseName = originalData.courseName || teeTime.course?.name || 'a golf course';
+        const formattedDate = new Date(originalData.date).toLocaleDateString('en-US', {
+          weekday: 'short',
+          month: 'short',
+          day: 'numeric',
+          hour: 'numeric',
+          minute: '2-digit',
+        });
+
+        // Send notification for each invited friend (this will respect their preferences)
+        originalData.invitedFriendIds.forEach((friendId) => {
+          notifyTeeTimeInvitation(inviterName, courseName, formattedDate, teeTime.id);
+        });
+      }
+
       // Reset form
       setSelectedCourseId(null);
       setTeeDate('');
+      setSelectedFriends([]);
+      setFriendSearchQuery('');
     },
     onError: (error) => {
       toast({
@@ -67,20 +120,65 @@ export default function TeeTimesPage() {
   
   // Handle tee time creation
   const handleCreateTeeTime = () => {
-    if (!selectedCourseId || !teeDate) {
+    console.log('handleCreateTeeTime called');
+    console.log('selectedCourseId:', selectedCourseId, 'type:', typeof selectedCourseId);
+    console.log('courseSearchQuery:', courseSearchQuery);
+    console.log('courseSearchQuery.trim():', courseSearchQuery.trim());
+    console.log('teeDate:', teeDate);
+
+    const trimmedCourseName = courseSearchQuery.trim();
+    const normalizedCourseId =
+      typeof selectedCourseId === 'number'
+        ? selectedCourseId
+        : typeof selectedCourseId === 'string'
+          ? parseInt(selectedCourseId, 10)
+          : null;
+    const hasValidCourseId = typeof normalizedCourseId === 'number' && !isNaN(normalizedCourseId) && normalizedCourseId > 0;
+    const hasCourseName = trimmedCourseName.length > 0;
+
+    if ((!hasValidCourseId && !hasCourseName) || !teeDate) {
       toast({
         title: "Missing information",
-        description: "Please select a course and date",
+        description: "Please enter a course name and date",
         variant: "destructive",
       });
       return;
     }
-    
-    createTeeTimeMutation.mutate({
-      courseId: selectedCourseId,
+
+    // Convert selected friend IDs to numbers and include the current user
+    const friendIds = selectedFriends.map(id => parseInt(id, 10)).filter(id => !isNaN(id));
+    const participantIds = user?.id ? [user.id, ...friendIds] : friendIds;
+
+    // Build mutation data - only include courseId if it's a valid number
+    // If no courseId, send courseName so the server can create a custom course
+    const mutationData: {
+      courseId?: number;
+      courseName?: string;
+      date: string;
+      participants: number[];
+      invitedFriendIds?: string[];
+    } = {
       date: teeDate,
-      participants: []
-    });
+      participants: participantIds,
+      invitedFriendIds: selectedFriends.length > 0 ? selectedFriends : undefined,
+    };
+
+    // Only set courseId if we have a valid selected course
+    if (hasValidCourseId) {
+      mutationData.courseId = normalizedCourseId as number;
+    } else if (hasCourseName) {
+      // If user typed an existing course name, use its id to avoid null courseId
+      const resolvedId = resolveCourseIdFromName(trimmedCourseName);
+      if (resolvedId) {
+        mutationData.courseId = resolvedId;
+      } else {
+        mutationData.courseName = trimmedCourseName;
+      }
+    }
+
+    console.log('Sending mutation data:', JSON.stringify(mutationData, null, 2));
+
+    createTeeTimeMutation.mutate(mutationData);
   };
   
 
@@ -104,10 +202,36 @@ export default function TeeTimesPage() {
     setParticipantsTeeTime(null);
   };
 
+  const resolveCourseIdFromName = (name: string) => {
+    const normalized = name.trim().toLowerCase();
+    if (!normalized) return undefined;
+    const match = courses.find(
+      (course) => course.name.trim().toLowerCase() === normalized
+    );
+    return match?.id;
+  };
+
   // Filter courses based on search query
-  const filteredCourses = courses.filter(course => 
+  const filteredCourses = courses.filter(course =>
     course.name.toLowerCase().includes(courseSearchQuery.toLowerCase())
   );
+
+  // Filter friends based on search query
+  const filteredFriends = friends.filter(friend =>
+    friend.name.toLowerCase().includes(friendSearchQuery.toLowerCase()) ||
+    (friend.fullName && friend.fullName.toLowerCase().includes(friendSearchQuery.toLowerCase()))
+  );
+
+  // Handle adding/removing friends from selection
+  const handleAddFriend = (friendId: string) => {
+    if (!selectedFriends.includes(friendId)) {
+      setSelectedFriends(prev => [...prev, friendId]);
+    }
+  };
+
+  const handleRemoveFriend = (friendId: string) => {
+    setSelectedFriends(prev => prev.filter(id => id !== friendId));
+  };
 
   return (
     <div className="min-h-screen bg-gray-50">
@@ -155,16 +279,30 @@ export default function TeeTimesPage() {
                       </div>
                       <div className="flex items-center mt-3">
                         <div className="flex -space-x-2 mr-3">
-                          {teeTime.participants && teeTime.participants.slice(0, 2).map((participantId, index) => (
+                          {/* Show invited participants (mock profiles with display info) */}
+                          {teeTime.invitedParticipants && teeTime.invitedParticipants.slice(0, 2).map((invited) => (
+                            <div key={invited.id} className="w-8 h-8 rounded-full border-2 border-white overflow-hidden">
+                              {invited.photo ? (
+                                <img src={invited.photo} alt={invited.name} className="w-full h-full object-cover" />
+                              ) : (
+                                <div className="w-full h-full bg-secondary text-white flex items-center justify-center text-xs font-medium">
+                                  {invited.name.charAt(0).toUpperCase()}
+                                </div>
+                              )}
+                            </div>
+                          ))}
+                          {/* Show real database participants */}
+                          {teeTime.participants && teeTime.participants.slice(0, Math.max(0, 2 - (teeTime.invitedParticipants?.length || 0))).map((participantId) => (
                             <div key={participantId} className="w-8 h-8 rounded-full border-2 border-white overflow-hidden">
                               <div className="w-full h-full bg-secondary text-white flex items-center justify-center">
                                 {participantId}
                               </div>
                             </div>
                           ))}
-                          {teeTime.participants && teeTime.participants.length > 2 && (
+                          {/* Show overflow count */}
+                          {((teeTime.invitedParticipants?.length || 0) + (teeTime.participants?.length || 0)) > 2 && (
                             <div className="w-8 h-8 rounded-full border-2 border-white bg-gray-100 flex items-center justify-center text-sm">
-                              <span>+{teeTime.participants.length - 2}</span>
+                              <span>+{(teeTime.invitedParticipants?.length || 0) + (teeTime.participants?.length || 0) - 2}</span>
                             </div>
                           )}
                         </div>
@@ -214,13 +352,29 @@ export default function TeeTimesPage() {
             <Card>
               <CardContent className="pt-6">
                 <div className="mb-4">
-                  <label className="block text-gray-700 text-sm font-medium mb-2">Select Course</label>
+                  <label className="block text-gray-700 text-sm font-medium mb-2">Course Name</label>
                   <div className="relative">
                     <Input
                       value={courseSearchQuery}
-                      onChange={(e) => setCourseSearchQuery(e.target.value)}
+                      onChange={(e) => {
+                        setCourseSearchQuery(e.target.value);
+                        // Clear selected course ID when user types
+                        if (selectedCourseId !== null) {
+                          setSelectedCourseId(null);
+                        }
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          // Move focus to the date field to continue form filling
+                          const dateInput = document.querySelector('input[type="datetime-local"]') as HTMLInputElement;
+                          if (dateInput) {
+                            dateInput.focus();
+                          }
+                        }
+                      }}
                       className="w-full p-3 pr-10 border border-gray-400 rounded-lg focus:outline-none focus:ring-2 focus:ring-primary"
-                      placeholder="Search for courses"
+                      placeholder="Enter course name or search existing courses"
                     />
                     <span className="absolute right-3 top-3 text-gray-500">
                       <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4" viewBox="0 0 20 20" fill="currentColor">
@@ -228,21 +382,35 @@ export default function TeeTimesPage() {
                       </svg>
                     </span>
                   </div>
-                  
+
                   {courseSearchQuery && (
                     <div className="mt-2 border rounded-lg max-h-40 overflow-y-auto">
-                      {filteredCourses.map(course => (
-                        <div 
-                          key={course.id}
-                          className="p-2 hover:bg-gray-100 cursor-pointer"
-                          onClick={() => {
-                            setSelectedCourseId(course.id);
-                            setCourseSearchQuery(course.name);
-                          }}
-                        >
-                          {course.name}
+                      {filteredCourses.length > 0 ? (
+                        <>
+                          <div className="p-2 text-xs text-gray-500 bg-gray-50 border-b">
+                            Select from existing courses or keep typing for custom:
+                          </div>
+                          {filteredCourses.map(course => (
+                            <div
+                              key={course.id}
+                              className="p-2 hover:bg-gray-100 cursor-pointer"
+                              onClick={() => {
+                                setSelectedCourseId(course.id);
+                                setCourseSearchQuery(course.name);
+                              }}
+                            >
+                              {course.name}
+                            </div>
+                          ))}
+                          <div className="p-2 text-xs text-gray-500 border-t bg-gray-50">
+                            Or continue typing to create a custom course
+                          </div>
+                        </>
+                      ) : (
+                        <div className="p-2 text-green-700 text-sm bg-green-50">
+                          ✓ Custom course: "{courseSearchQuery.trim()}" will be created
                         </div>
-                      ))}
+                      )}
                     </div>
                   )}
                 </div>
@@ -258,37 +426,120 @@ export default function TeeTimesPage() {
                 </div>
                 
                 <div className="mb-6">
-                  <label className="block text-gray-700 text-sm font-medium mb-2">Invite Players</label>
+                  <label className="block text-gray-700 text-sm font-medium mb-2">Invite Friends to Play</label>
 
-                  {/* This would typically be populated with actual players from matches */}
-                  <div className="flex items-center mb-3 bg-gray-100 p-3 rounded-lg">
-                    <div className="w-10 h-10 rounded-full overflow-hidden mr-3">
-                      <div className="w-full h-full bg-secondary text-white flex items-center justify-center">
-                        S
+                  {/* Friend Search */}
+                  <div className="relative mb-3">
+                    <Input
+                      value={friendSearchQuery}
+                      onChange={(e) => setFriendSearchQuery(e.target.value)}
+                      className="w-full p-3 pr-10 border border-gray-400 rounded-lg focus:outline-none focus:ring-2 focus:ring-primary"
+                      placeholder="Search your friends..."
+                    />
+                    <Search className="absolute right-3 top-3 h-4 w-4 text-gray-500" />
+                  </div>
+
+                  {/* Selected Friends */}
+                  {selectedFriends.length > 0 && (
+                    <div className="mb-3">
+                      <h5 className="text-sm font-medium text-gray-700 mb-2">Selected ({selectedFriends.length})</h5>
+                      <div className="space-y-2">
+                        {selectedFriends.map(friendId => {
+                          const friend = friends.find(f => f.id === friendId);
+                          if (!friend) return null;
+
+                          return (
+                            <div key={friendId} className="flex items-center bg-blue-50 p-3 rounded-lg">
+                              <div className="w-10 h-10 rounded-full overflow-hidden mr-3">
+                                <img
+                                  src={friend.profilePicture || friend.photos?.[0] || `https://ui-avatars.com/api/?name=${friend.name}&background=random`}
+                                  alt={friend.name}
+                                  className="w-full h-full object-cover"
+                                />
+                              </div>
+                              <div className="flex-1">
+                                <h4 className="font-medium">{friend.fullName || friend.name}</h4>
+                                <p className="text-xs text-gray-500">
+                                  {friend.handicap ? `${friend.handicap} Handicap` : 'No handicap'} • {friend.skillLevel || 'Beginner'}
+                                </p>
+                              </div>
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                onClick={() => handleRemoveFriend(friendId)}
+                                className="text-red-500 hover:text-red-700 hover:bg-red-50 p-1"
+                              >
+                                <X className="h-4 w-4" />
+                              </Button>
+                            </div>
+                          );
+                        })}
                       </div>
                     </div>
-                    <div className="flex-1">
-                      <h4 className="font-medium">Sample Player</h4>
-                      <p className="text-xs text-gray-500">8 Handicap • Intermediate</p>
+                  )}
+
+                  {/* Friend List */}
+                  {friends.length === 0 ? (
+                    <div className="text-center py-6 text-gray-500">
+                      <Users className="h-8 w-8 mx-auto mb-2 text-gray-400" />
+                      <p className="text-sm">No friends yet. Start chatting with matches to add friends!</p>
                     </div>
-                    <div className="text-red-500">
-                      <X className="h-4 w-4" />
+                  ) : (
+                    <div className="max-h-40 overflow-y-auto border rounded-lg">
+                      {filteredFriends.length === 0 ? (
+                        <div className="text-center py-4 text-gray-500">
+                          <p className="text-sm">No friends match your search.</p>
+                        </div>
+                      ) : (
+                        filteredFriends.map(friend => {
+                          const isSelected = selectedFriends.includes(friend.id);
+
+                          return (
+                            <div
+                              key={friend.id}
+                              className={`flex items-center p-3 hover:bg-gray-50 cursor-pointer border-b border-gray-100 last:border-b-0 ${
+                                isSelected ? 'bg-blue-50' : ''
+                              }`}
+                              onClick={() => isSelected ? handleRemoveFriend(friend.id) : handleAddFriend(friend.id)}
+                            >
+                              <div className="w-10 h-10 rounded-full overflow-hidden mr-3">
+                                <img
+                                  src={friend.profilePicture || friend.photos?.[0] || `https://ui-avatars.com/api/?name=${friend.name}&background=random`}
+                                  alt={friend.name}
+                                  className="w-full h-full object-cover"
+                                />
+                              </div>
+                              <div className="flex-1">
+                                <h4 className="font-medium">{friend.fullName || friend.name}</h4>
+                                <p className="text-xs text-gray-500">
+                                  {friend.handicap ? `${friend.handicap} Handicap` : 'No handicap'} • {friend.skillLevel || 'Beginner'}
+                                </p>
+                              </div>
+                              <div className="flex items-center">
+                                {isSelected ? (
+                                  <div className="w-6 h-6 rounded-full bg-primary flex items-center justify-center">
+                                    <svg className="w-4 h-4 text-white" fill="currentColor" viewBox="0 0 20 20">
+                                      <path fillRule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clipRule="evenodd" />
+                                    </svg>
+                                  </div>
+                                ) : (
+                                  <Plus className="w-5 h-5 text-primary" />
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })
+                      )}
                     </div>
-                  </div>
-                  <Button variant="link" className="flex items-center text-primary font-medium p-0">
-                    <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4 mr-2" viewBox="0 0 20 20" fill="currentColor">
-                      <path fillRule="evenodd" d="M10 5a1 1 0 011 1v3h3a1 1 0 110 2h-3v3a1 1 0 11-2 0v-3H6a1 1 0 110-2h3V6a1 1 0 011-1z" clipRule="evenodd" />
-                    </svg>
-                    Add More Players
-                  </Button>
+                  )}
                 </div>
                 
                 <Button
                   onClick={handleCreateTeeTime}
-                  disabled={createTeeTimeMutation.isPending || !selectedCourseId || !teeDate}
+                  disabled={createTeeTimeMutation.isPending || (!selectedCourseId && !courseSearchQuery.trim()) || !teeDate}
                   className="w-full py-3 bg-primary text-white rounded-full font-medium shadow-md hover:bg-opacity-90 transition"
                 >
-                  {createTeeTimeMutation.isPending ? "Checking..." : "Check Available Times"}
+                  {createTeeTimeMutation.isPending ? "Scheduling..." : "Schedule Tee Time"}
                 </Button>
               </CardContent>
             </Card>

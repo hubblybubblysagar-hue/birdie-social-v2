@@ -10,6 +10,17 @@ interface MatchGridProps {
   isLoading: boolean;
   onOpenChat: (match: Match) => void;
   onTeeTime: (match: Match) => void;
+  onProfileClick?: (profile: PublicProfile) => void;
+  currentUserId: string;
+}
+
+interface MatchGridProps {
+  matches: Match[];
+  profiles: Record<string, PublicProfile>;
+  messagesByMatch: Record<string, Message[]>;
+  isLoading: boolean;
+  onOpenChat: (match: Match) => void;
+  onTeeTime: (match: Match) => void;
   currentUserId: string;
 }
 
@@ -73,6 +84,7 @@ export function MatchGrid({
   isLoading,
   onOpenChat,
   onTeeTime,
+  onProfileClick,
   currentUserId,
 }: MatchGridProps) {
   // Transform matches data for the grid
@@ -129,6 +141,7 @@ export function MatchGrid({
           unreadCount={unreadCount}
           onOpen={() => onOpenChat(match)}
           onTeeTime={() => onTeeTime(match)}
+          onProfileClick={onProfileClick}
         />
       ))}
     </div>

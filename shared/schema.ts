@@ -8,6 +8,7 @@ export const users = pgTable("users", {
   username: text("username").notNull().unique(),
   password: text("password").notNull(),
   fullName: text("full_name").notNull(),
+  phoneNumber: text("phone_number"), // For future authentication
   age: integer("age"),
   profilePicture: text("profile_picture"),
   profilePhotos: jsonb("profile_photos").$type<string[]>(), // Multiple photos/videos
@@ -26,6 +27,7 @@ export const insertUserSchema = createInsertSchema(users).pick({
   username: true,
   password: true,
   fullName: true,
+  phoneNumber: true,
   age: true,
   profilePicture: true,
   profilePhotos: true,
@@ -129,6 +131,15 @@ export const insertMessageSchema = createInsertSchema(messages).pick({
   content: true,
 });
 
+// Type for invited participants (non-database users like mock chat profiles)
+export type InvitedParticipant = {
+  id: string;           // Original profile ID (for reference)
+  name: string;         // Display name
+  photo?: string;       // Profile photo URL
+  handicap?: number;    // Golf handicap
+  skillLevel?: string;  // Skill level
+};
+
 // Tee Times - MUST be defined before teeTimeMessages due to reference
 export const teeTimes = pgTable("tee_times", {
   id: serial("id").primaryKey(),
@@ -136,7 +147,8 @@ export const teeTimes = pgTable("tee_times", {
   date: timestamp("date").notNull(),
   status: text("status").notNull(), // "pending", "confirmed", "cancelled"
   createdBy: integer("created_by").notNull().references(() => users.id),
-  participants: jsonb("participants").$type<number[]>(), // Array of user IDs
+  participants: jsonb("participants").$type<number[]>(), // Array of real user IDs
+  invitedParticipants: jsonb("invited_participants").$type<InvitedParticipant[]>(), // Non-database participants
 });
 
 // Insert schema for tee times
@@ -146,6 +158,14 @@ export const insertTeeTimeSchema = createInsertSchema(teeTimes).pick({
   status: true,
   createdBy: true,
   participants: true,
+}).extend({
+  invitedParticipants: z.array(z.object({
+    id: z.string(),
+    name: z.string(),
+    photo: z.string().optional(),
+    handicap: z.number().optional(),
+    skillLevel: z.string().optional(),
+  })).optional(),
 });
 
 // Tee Time Messages - defined after teeTimes since it references teeTimes.id
@@ -170,10 +190,12 @@ export const posts = pgTable("posts", {
   id: serial("id").primaryKey(),
   userId: integer("user_id").notNull().references(() => users.id),
   content: text("content").notNull(),
-  imageUrl: text("image_url"),
+  imageUrl: text("image_url"), // Single image (backward compatibility)
+  imageUrls: jsonb("image_urls").$type<string[]>(), // Multiple photos/videos
   courseId: integer("course_id").references(() => courses.id),
   score: integer("score"),
   playedDate: timestamp("played_date"),
+  taggedUserIds: jsonb("tagged_user_ids").$type<number[]>(), // Array of user IDs tagged in post
   createdAt: timestamp("created_at").defaultNow(),
 });
 
@@ -182,9 +204,104 @@ export const insertPostSchema = createInsertSchema(posts).pick({
   userId: true,
   content: true,
   imageUrl: true,
+  imageUrls: true,
   courseId: true,
   score: true,
   playedDate: true,
+  taggedUserIds: true,
+});
+
+// Notifications for tagged users
+export const notifications = pgTable("notifications", {
+  id: serial("id").primaryKey(),
+  userId: integer("user_id").notNull().references(() => users.id), // User who receives the notification
+  type: text("type").notNull(), // "post_tag", "match", etc.
+  postId: integer("post_id").references(() => posts.id), // Reference to post if tag notification
+  fromUserId: integer("from_user_id").references(() => users.id), // User who triggered notification
+  message: text("message").notNull(),
+  isRead: boolean("is_read").default(false),
+  createdAt: timestamp("created_at").defaultNow(),
+});
+
+// Insert schema for notifications
+export const insertNotificationSchema = createInsertSchema(notifications).pick({
+  userId: true,
+  type: true,
+  postId: true,
+  fromUserId: true,
+  message: true,
+});
+
+// Comments on posts
+export const comments = pgTable("comments", {
+  id: serial("id").primaryKey(),
+  postId: integer("post_id").notNull().references(() => posts.id),
+  userId: integer("user_id").notNull().references(() => users.id),
+  content: text("content").notNull(),
+  createdAt: timestamp("created_at").defaultNow(),
+});
+
+// Insert schema for comments
+export const insertCommentSchema = createInsertSchema(comments).pick({
+  postId: true,
+  userId: true,
+  content: true,
+});
+
+// Likes on posts
+export const likes = pgTable("likes", {
+  id: serial("id").primaryKey(),
+  postId: integer("post_id").notNull().references(() => posts.id),
+  userId: integer("user_id").notNull().references(() => users.id),
+  createdAt: timestamp("created_at").defaultNow(),
+});
+
+// Insert schema for likes
+export const insertLikeSchema = createInsertSchema(likes).pick({
+  postId: true,
+  userId: true,
+});
+
+// User notification preferences
+export const notificationPreferences = pgTable("notification_preferences", {
+  id: serial("id").primaryKey(),
+  userId: integer("user_id").notNull().references(() => users.id).unique(),
+  newMatches: boolean("new_matches").default(true),
+  newMessages: boolean("new_messages").default(true),
+  teeTimeInvitations: boolean("tee_time_invitations").default(true),
+  profileInteractions: boolean("profile_interactions").default(true),
+  appNotifications: boolean("app_notifications").default(false),
+  updatedAt: timestamp("updated_at").defaultNow(),
+});
+
+// Insert schema for notification preferences
+export const insertNotificationPreferencesSchema = createInsertSchema(notificationPreferences).pick({
+  userId: true,
+  newMatches: true,
+  newMessages: true,
+  teeTimeInvitations: true,
+  profileInteractions: true,
+  appNotifications: true,
+});
+
+// Push notification tokens
+export const pushTokens = pgTable("push_tokens", {
+  id: serial("id").primaryKey(),
+  userId: integer("user_id").notNull().references(() => users.id),
+  token: text("token").notNull().unique(),
+  platform: text("platform").notNull(), // "web", "ios", "android", "mobile"
+  deviceInfo: text("device_info"), // Optional device identifier
+  isActive: boolean("is_active").default(true),
+  createdAt: timestamp("created_at").defaultNow(),
+  lastUsedAt: timestamp("last_used_at").defaultNow(),
+});
+
+// Insert schema for push tokens
+export const insertPushTokenSchema = createInsertSchema(pushTokens).pick({
+  userId: true,
+  token: true,
+  platform: true,
+  deviceInfo: true,
 });
 
 // Define types
@@ -214,3 +331,18 @@ export type TeeTime = typeof teeTimes.$inferSelect;
 
 export type InsertPost = z.infer<typeof insertPostSchema>;
 export type Post = typeof posts.$inferSelect;
+
+export type InsertNotification = z.infer<typeof insertNotificationSchema>;
+export type Notification = typeof notifications.$inferSelect;
+
+export type InsertComment = z.infer<typeof insertCommentSchema>;
+export type Comment = typeof comments.$inferSelect;
+
+export type InsertLike = z.infer<typeof insertLikeSchema>;
+export type Like = typeof likes.$inferSelect;
+
+export type InsertNotificationPreferences = z.infer<typeof insertNotificationPreferencesSchema>;
+export type NotificationPreferences = typeof notificationPreferences.$inferSelect;
+
+export type InsertPushToken = z.infer<typeof insertPushTokenSchema>;
+export type PushToken = typeof pushTokens.$inferSelect;

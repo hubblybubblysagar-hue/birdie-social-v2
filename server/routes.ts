@@ -2,7 +2,7 @@ import type { Express } from "express";
 import { createServer, type Server } from "http";
 import { storage } from "./storage";
 import { setupAuth } from "./auth";
-import { insertProfileSchema, insertSwipeSchema, insertMatchSchema, insertMessageSchema, insertTeeTimeMessageSchema, insertTeeTimeSchema, insertPostSchema } from "@shared/schema";
+import { insertProfileSchema, insertSwipeSchema, insertMatchSchema, insertMessageSchema, insertTeeTimeMessageSchema, insertTeeTimeSchema, insertPostSchema, insertNotificationSchema, insertCourseSchema, insertCommentSchema, insertLikeSchema } from "@shared/schema";
 import { z } from "zod";
 
 export async function registerRoutes(app: Express): Promise<Server> {
@@ -365,10 +365,56 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
     try {
       const createdBy = req.user!.id;
+      // Handle courseId that could be undefined, null, a number, or a numeric string
+      const rawCourseId = req.body.courseId;
+      const parsedCourseId =
+        typeof rawCourseId === "string" ? parseInt(rawCourseId, 10) : rawCourseId;
+      let courseId: number | undefined =
+        typeof parsedCourseId === "number" && !isNaN(parsedCourseId) && parsedCourseId > 0
+          ? parsedCourseId
+          : undefined;
+
+      console.log('Creating tee time - full body:', JSON.stringify(req.body, null, 2));
+      console.log('rawCourseId:', rawCourseId, 'processed courseId:', courseId, 'courseName:', req.body.courseName);
+
+      // If no courseId but courseName provided, create a new course
+      const trimmedCourseName = typeof req.body.courseName === 'string' ? req.body.courseName.trim() : '';
+      if (!courseId && trimmedCourseName && trimmedCourseName.length > 0) {
+        console.log('Creating new course for:', trimmedCourseName);
+        try {
+          const courseData = insertCourseSchema.parse({
+            name: trimmedCourseName,
+            location: "Custom Location", // Default location for custom courses
+          });
+
+          const newCourse = await storage.createCourse(courseData);
+          courseId = newCourse.id;
+          console.log('Created course with ID:', courseId);
+        } catch (courseError: any) {
+          console.error('Failed to create course:', courseError);
+          return res.status(400).json({ message: "Failed to create custom course", error: courseError.message });
+        }
+      }
+
+      console.log('Final courseId before tee time creation:', courseId, typeof courseId);
+
+      // Explicit validation that courseId is a valid positive number
+      if (courseId === undefined || courseId === null || typeof courseId !== 'number' || isNaN(courseId) || courseId <= 0) {
+        console.error('No valid courseId after processing. rawCourseId:', rawCourseId, 'courseName:', req.body.courseName);
+        return res.status(400).json({
+          message: "Course is required. Please select a course or enter a course name.",
+          debug: { originalCourseId: rawCourseId, courseName: req.body.courseName }
+        });
+      }
+
+      console.log('Creating tee time with courseId:', courseId);
       const teeTimeData = insertTeeTimeSchema.parse({
-        ...req.body,
-        createdBy,
+        courseId: courseId,
         date: new Date(req.body.date),
+        status: req.body.status || 'pending',
+        createdBy,
+        participants: req.body.participants || [],
+        invitedParticipants: req.body.invitedParticipants || [],
       });
 
       const teeTime = await storage.createTeeTime(teeTimeData);
@@ -394,27 +440,39 @@ export async function registerRoutes(app: Express): Promise<Server> {
       return res.status(403).json({ message: "Not authorized to view participants" });
     }
 
-    // Get all participant user details
+    // Get all participant user details (real database users)
     const participantIds = [teeTime.createdBy, ...(teeTime.participants || [])];
     const uniqueParticipantIds = [...new Set(participantIds)]; // Remove duplicates
 
-    const participants = await Promise.all(
+    const realParticipants = await Promise.all(
       uniqueParticipantIds.map(async (participantId) => {
         const user = await storage.getUser(participantId);
         const profile = await storage.getProfile(participantId);
         return {
           ...user,
           profile,
-          distanceMiles: profile?.distancePreference || Math.floor(Math.random() * 20) + 1
+          distanceMiles: profile?.distancePreference || Math.floor(Math.random() * 20) + 1,
+          isInvited: false // Flag to distinguish from invited participants
         };
       })
     );
 
-    res.json(participants);
+    // Convert invited participants (non-database users) to same format
+    const invitedParticipants = (teeTime.invitedParticipants || []).map(invited => ({
+      id: invited.id,
+      fullName: invited.name,
+      profilePicture: invited.photo,
+      handicap: invited.handicap,
+      skillLevel: invited.skillLevel,
+      isInvited: true // Flag to indicate this is an invited/mock participant
+    }));
+
+    // Combine both types of participants
+    res.json([...realParticipants, ...invitedParticipants]);
   });
   
   // Post routes
-  app.get("/api/posts", async (_req, res) => {
+  app.get("/api/posts", async (req, res) => {
     const posts = await storage.getPosts();
     
     // Get user info for each post
@@ -428,7 +486,28 @@ export async function registerRoutes(app: Express): Promise<Server> {
           course = await storage.getCourse(post.courseId);
         }
         
-        return { ...post, user, course };
+        // Get tagged users if available
+        let taggedUsers: any[] = [];
+        if (post.taggedUserIds && post.taggedUserIds.length > 0) {
+          taggedUsers = await Promise.all(
+            post.taggedUserIds.map(async (taggedUserId) => {
+              return await storage.getUser(taggedUserId);
+            })
+          );
+          taggedUsers = taggedUsers.filter(u => u !== undefined);
+        }
+        
+        // Get like and comment counts
+        const likeCount = await storage.getLikeCount(post.id);
+        const commentCount = await storage.getCommentCount(post.id);
+        
+        // Check if current user has liked (if authenticated)
+        let hasLiked = false;
+        if (req.isAuthenticated()) {
+          hasLiked = await storage.hasUserLiked(post.id, req.user!.id);
+        }
+        
+        return { ...post, user, course, taggedUsers, likeCount, commentCount, hasLiked };
       })
     );
     
@@ -465,20 +544,347 @@ export async function registerRoutes(app: Express): Promise<Server> {
     
     try {
       const userId = req.user!.id;
+      const currentUser = await storage.getUser(userId);
       
       const postData = insertPostSchema.parse({
         ...req.body,
         userId,
         playedDate: req.body.playedDate ? new Date(req.body.playedDate) : undefined,
+        taggedUserIds: req.body.taggedUserIds || undefined,
+        imageUrls: req.body.imageUrls || undefined,
       });
       
       const post = await storage.createPost(postData);
+      
+      // Create notifications for tagged users
+      if (postData.taggedUserIds && postData.taggedUserIds.length > 0) {
+        // Verify that all tagged users are friends (have an active match)
+        const friends = await storage.getFriends(userId);
+        const friendIds = friends.map(f => f.id);
+        
+        for (const taggedUserId of postData.taggedUserIds) {
+          // Only create notification if the tagged user is a friend
+          if (friendIds.includes(taggedUserId)) {
+            await storage.createNotification({
+              userId: taggedUserId,
+              type: "post_tag",
+              postId: post.id,
+              fromUserId: userId,
+              message: `${currentUser?.fullName || 'Someone'} tagged you in a post`,
+            });
+          }
+        }
+      }
+      
       res.status(201).json(post);
     } catch (error) {
       if (error instanceof z.ZodError) {
         return res.status(400).json({ message: "Invalid post data", errors: error.errors });
       }
       throw error;
+    }
+  });
+  
+  // Friends routes (users who have matched with current user)
+  app.get("/api/friends", async (req, res) => {
+    if (!req.isAuthenticated()) return res.sendStatus(401);
+    
+    const userId = req.user!.id;
+    console.log(`Getting friends for user ${userId}`);
+    
+    const friends = await storage.getFriends(userId);
+    console.log(`Found ${friends.length} friends for user ${userId}:`, friends.map(f => ({ id: f.id, name: f.fullName })));
+    
+    res.json(friends);
+  });
+  
+  // Notification routes
+  app.get("/api/notifications", async (req, res) => {
+    if (!req.isAuthenticated()) return res.sendStatus(401);
+    
+    const userId = req.user!.id;
+    const notifications = await storage.getNotifications(userId);
+    
+    // Enrich notifications with user and post data
+    const notificationsWithData = await Promise.all(
+      notifications.map(async (notification) => {
+        let fromUser = undefined;
+        let post = undefined;
+        
+        if (notification.fromUserId) {
+          fromUser = await storage.getUser(notification.fromUserId);
+        }
+        if (notification.postId) {
+          post = await storage.getPost(notification.postId);
+        }
+        
+        return { ...notification, fromUser, post };
+      })
+    );
+    
+    res.json(notificationsWithData);
+  });
+  
+  app.put("/api/notifications/:id/read", async (req, res) => {
+    if (!req.isAuthenticated()) return res.sendStatus(401);
+    
+    const notificationId = parseInt(req.params.id, 10);
+    const notification = await storage.markNotificationRead(notificationId);
+    
+    if (!notification) {
+      return res.status(404).json({ message: "Notification not found" });
+    }
+    
+    res.json(notification);
+  });
+  
+  // Edit post route
+  app.put("/api/posts/:postId", async (req, res) => {
+    if (!req.isAuthenticated()) return res.sendStatus(401);
+    
+    try {
+      const userId = req.user!.id;
+      const postId = parseInt(req.params.postId, 10);
+      
+      // Get the post to verify ownership
+      const existingPost = await storage.getPost(postId);
+      if (!existingPost) {
+        return res.status(404).json({ message: "Post not found" });
+      }
+      
+      if (existingPost.userId !== userId) {
+        return res.status(403).json({ message: "You can only edit your own posts" });
+      }
+      
+      const updatedPost = await storage.updatePost(postId, {
+        content: req.body.content,
+        imageUrl: req.body.imageUrl,
+        imageUrls: req.body.imageUrls,
+        courseId: req.body.courseId,
+        score: req.body.score,
+        playedDate: req.body.playedDate ? new Date(req.body.playedDate) : undefined,
+        taggedUserIds: req.body.taggedUserIds,
+      });
+      
+      res.json(updatedPost);
+    } catch (error) {
+      if (error instanceof z.ZodError) {
+        return res.status(400).json({ message: "Invalid post data", errors: error.errors });
+      }
+      throw error;
+    }
+  });
+  
+  // Delete post route
+  app.delete("/api/posts/:postId", async (req, res) => {
+    if (!req.isAuthenticated()) return res.sendStatus(401);
+    
+    const userId = req.user!.id;
+    const postId = parseInt(req.params.postId, 10);
+    
+    // Get the post to verify ownership
+    const existingPost = await storage.getPost(postId);
+    if (!existingPost) {
+      return res.status(404).json({ message: "Post not found" });
+    }
+    
+    if (existingPost.userId !== userId) {
+      return res.status(403).json({ message: "You can only delete your own posts" });
+    }
+    
+    await storage.deletePost(postId);
+    res.json({ success: true, message: "Post deleted" });
+  });
+  
+  // Comment routes
+  app.get("/api/posts/:postId/comments", async (req, res) => {
+    const postId = parseInt(req.params.postId, 10);
+    const comments = await storage.getComments(postId);
+    
+    // Enrich comments with user data
+    const commentsWithUsers = await Promise.all(
+      comments.map(async (comment) => {
+        const user = await storage.getUser(comment.userId);
+        return { ...comment, user };
+      })
+    );
+    
+    res.json(commentsWithUsers);
+  });
+  
+  app.post("/api/posts/:postId/comments", async (req, res) => {
+    if (!req.isAuthenticated()) return res.sendStatus(401);
+    
+    try {
+      const userId = req.user!.id;
+      const postId = parseInt(req.params.postId, 10);
+      
+      const commentData = insertCommentSchema.parse({
+        postId,
+        userId,
+        content: req.body.content,
+      });
+      
+      const comment = await storage.createComment(commentData);
+      const user = await storage.getUser(userId);
+      
+      res.status(201).json({ ...comment, user });
+    } catch (error) {
+      if (error instanceof z.ZodError) {
+        return res.status(400).json({ message: "Invalid comment data", errors: error.errors });
+      }
+      throw error;
+    }
+  });
+  
+  // Like routes
+  app.get("/api/posts/:postId/likes", async (req, res) => {
+    const postId = parseInt(req.params.postId, 10);
+    const likeCount = await storage.getLikeCount(postId);
+    
+    let hasLiked = false;
+    if (req.isAuthenticated()) {
+      hasLiked = await storage.hasUserLiked(postId, req.user!.id);
+    }
+    
+    res.json({ count: likeCount, hasLiked });
+  });
+  
+  app.post("/api/posts/:postId/likes", async (req, res) => {
+    if (!req.isAuthenticated()) return res.sendStatus(401);
+    
+    const userId = req.user!.id;
+    const postId = parseInt(req.params.postId, 10);
+    
+    const like = await storage.createLike({ postId, userId });
+    const likeCount = await storage.getLikeCount(postId);
+    
+    res.status(201).json({ like, count: likeCount, hasLiked: true });
+  });
+  
+  app.delete("/api/posts/:postId/likes", async (req, res) => {
+    if (!req.isAuthenticated()) return res.sendStatus(401);
+    
+    const userId = req.user!.id;
+    const postId = parseInt(req.params.postId, 10);
+    
+    await storage.deleteLike(postId, userId);
+    const likeCount = await storage.getLikeCount(postId);
+    
+    res.json({ count: likeCount, hasLiked: false });
+  });
+  
+  // Get posts where user is tagged
+  app.get("/api/tagged-posts", async (req, res) => {
+    if (!req.isAuthenticated()) return res.sendStatus(401);
+    
+    const userId = req.user!.id;
+    const posts = await storage.getPosts();
+    
+    // Filter posts where user is tagged
+    const taggedPosts = posts.filter(post => 
+      post.taggedUserIds && post.taggedUserIds.includes(userId)
+    );
+    
+    // Get user and course info for each post
+    const postsWithInfo = await Promise.all(
+      taggedPosts.map(async (post) => {
+        const user = await storage.getUser(post.userId);
+        let course = undefined;
+        if (post.courseId) {
+          course = await storage.getCourse(post.courseId);
+        }
+        return { ...post, user, course };
+      })
+    );
+    
+    res.json(postsWithInfo);
+  });
+
+  // ==========================================
+  // Notification Preferences Routes
+  // ==========================================
+  
+  // Get notification preferences for current user
+  app.get("/api/notification-preferences", async (req, res) => {
+    if (!req.isAuthenticated()) return res.sendStatus(401);
+    
+    const userId = req.user!.id;
+    const prefs = await storage.getNotificationPreferences(userId);
+    
+    // Return default preferences if none exist
+    if (!prefs) {
+      return res.json({
+        newMatches: true,
+        newMessages: true,
+        teeTimeInvitations: true,
+        profileInteractions: true,
+        appNotifications: false,
+      });
+    }
+    
+    res.json(prefs);
+  });
+  
+  // Update notification preferences for current user
+  app.put("/api/notification-preferences", async (req, res) => {
+    if (!req.isAuthenticated()) return res.sendStatus(401);
+    
+    const userId = req.user!.id;
+    const { newMatches, newMessages, teeTimeInvitations, profileInteractions, appNotifications } = req.body;
+    
+    const prefs = await storage.upsertNotificationPreferences(userId, {
+      newMatches,
+      newMessages,
+      teeTimeInvitations,
+      profileInteractions,
+      appNotifications,
+    });
+    
+    res.json(prefs);
+  });
+  
+  // ==========================================
+  // Push Token Routes
+  // ==========================================
+  
+  // Register a push token for the current user
+  app.post("/api/push-tokens", async (req, res) => {
+    if (!req.isAuthenticated()) return res.sendStatus(401);
+    
+    const userId = req.user!.id;
+    const { token, platform, deviceInfo } = req.body;
+    
+    if (!token || !platform) {
+      return res.status(400).json({ message: "Token and platform are required" });
+    }
+    
+    const pushToken = await storage.createPushToken({
+      userId,
+      token,
+      platform,
+      deviceInfo,
+    });
+    
+    res.status(201).json(pushToken);
+  });
+  
+  // Remove a push token (e.g., on logout)
+  app.delete("/api/push-tokens", async (req, res) => {
+    if (!req.isAuthenticated()) return res.sendStatus(401);
+    
+    const { token } = req.body;
+    
+    if (!token) {
+      return res.status(400).json({ message: "Token is required" });
+    }
+    
+    const deleted = await storage.deletePushToken(token);
+    
+    if (deleted) {
+      res.json({ success: true });
+    } else {
+      res.status(404).json({ message: "Token not found" });
     }
   });
 

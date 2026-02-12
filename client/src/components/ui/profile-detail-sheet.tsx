@@ -9,9 +9,12 @@ interface ProfileDetailSheetProps {
   profile: UserWithProfile | null;
   isOpen: boolean;
   onClose: () => void;
+  isMatched?: boolean;
+  onStartChat?: () => void;
+  onInviteToTeeTime?: () => void;
 }
 
-export function ProfileDetailSheet({ profile, isOpen, onClose }: ProfileDetailSheetProps) {
+export function ProfileDetailSheet({ profile, isOpen, onClose, isMatched = false, onStartChat, onInviteToTeeTime }: ProfileDetailSheetProps) {
   const [currentPhotoIndex, setCurrentPhotoIndex] = useState(0);
   
   if (!profile) return null;
@@ -283,26 +286,30 @@ export function ProfileDetailSheet({ profile, isOpen, onClose }: ProfileDetailSh
 
           {/* Action Buttons */}
           <div className="flex gap-3 pt-4 border-t">
-            <Button 
+            <Button
               className="flex-1 bg-primary text-white hover:bg-primary/90"
-              disabled
+              disabled={!isMatched || !onStartChat}
+              onClick={onStartChat}
             >
               <MessageCircle className="h-5 w-5 mr-2" />
               Start Chat
             </Button>
-            <Button 
-              variant="outline" 
+            <Button
+              variant="outline"
               className="flex-1 border-primary text-primary hover:bg-primary/5"
-              disabled
+              disabled={!isMatched || !onInviteToTeeTime}
+              onClick={onInviteToTeeTime}
             >
               <Clock className="h-5 w-5 mr-2" />
               Invite to Tee Time
             </Button>
           </div>
 
-          <p className="text-xs text-gray-500 text-center mt-3">
-            Match with this golfer to unlock messaging
-          </p>
+          {!isMatched && (
+            <p className="text-xs text-gray-500 text-center mt-3">
+              Match with this golfer to unlock messaging
+            </p>
+          )}
           </div>
         </div>
       </SheetContent>
