@@ -23,6 +23,7 @@ export default function TeeTimesPage() {
   const { notifyTeeTimeInvitation } = useNotifications();
   const [selectedCourseId, setSelectedCourseId] = useState<number | null>(null);
   const [teeDate, setTeeDate] = useState<string>('');
+  const [teeTimeNote, setTeeTimeNote] = useState('');
   const [courseSearchQuery, setCourseSearchQuery] = useState('');
   const [friendSearchQuery, setFriendSearchQuery] = useState('');
   const [selectedFriends, setSelectedFriends] = useState<string[]>([]);
@@ -47,7 +48,7 @@ export default function TeeTimesPage() {
   
   // Create tee time mutation
   const createTeeTimeMutation = useMutation({
-    mutationFn: async (data: { courseId?: number, courseName?: string, date: string, participants: number[], invitedFriendIds?: string[] }) => {
+    mutationFn: async (data: { courseId?: number, courseName?: string, date: string, participants: number[], invitedFriendIds?: string[], note?: string }) => {
       console.log('Sending tee time data:', data);
       const requestData: {
         courseId?: number;
@@ -103,9 +104,25 @@ export default function TeeTimesPage() {
         });
       }
 
+      // If a note was provided, post it to the tee time chat as context for invitees.
+      if (originalData.note && originalData.note.trim().length > 0) {
+        apiRequest('POST', `/api/tee-times/${teeTime.id}/messages`, {
+          content: originalData.note.trim(),
+        }).then(() => {
+          queryClient.invalidateQueries({ queryKey: [`/api/tee-times/${teeTime.id}/messages`] });
+        }).catch((error: Error) => {
+          toast({
+            title: "Tee time created, but note wasn't sent",
+            description: error.message,
+            variant: "destructive",
+          });
+        });
+      }
+
       // Reset form
       setSelectedCourseId(null);
       setTeeDate('');
+      setTeeTimeNote('');
       setSelectedFriends([]);
       setFriendSearchQuery('');
     },
@@ -157,10 +174,12 @@ export default function TeeTimesPage() {
       date: string;
       participants: number[];
       invitedFriendIds?: string[];
+      note?: string;
     } = {
       date: teeDate,
       participants: participantIds,
       invitedFriendIds: selectedFriends.length > 0 ? selectedFriends : undefined,
+      note: teeTimeNote.trim() ? teeTimeNote.trim() : undefined,
     };
 
     // Only set courseId if we have a valid selected course
@@ -425,6 +444,17 @@ export default function TeeTimesPage() {
                   />
                 </div>
                 
+                <div className="mb-6">
+                  <label className="block text-gray-700 text-sm font-medium mb-2">Notes (optional)</label>
+                  <textarea
+                    value={teeTimeNote}
+                    onChange={(e) => setTeeTimeNote(e.target.value)}
+                    className="w-full border border-gray-300 rounded-md p-3 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+                    rows={3}
+                    placeholder="Add a link or quick message for your invitees"
+                  />
+                </div>
+
                 <div className="mb-6">
                   <label className="block text-gray-700 text-sm font-medium mb-2">Invite Friends to Play</label>
 

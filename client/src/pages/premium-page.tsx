@@ -7,15 +7,33 @@ import { Card, CardContent } from '@/components/ui/card';
 import { useToast } from '@/hooks/use-toast';
 import { Crown, Zap, Eye, Ticket, Calendar } from 'lucide-react';
 
+const BIRDIE_PREMIUM_KEY = 'birdie-premium-enabled';
+
 export default function PremiumPage() {
   const { toast } = useToast();
   const [selectedPlan, setSelectedPlan] = useState<'annual' | 'monthly'>('annual');
   const [showNotificationSettings, setShowNotificationSettings] = useState(false);
+  const [isPremium, setIsPremium] = useState(() => {
+    try {
+      return localStorage.getItem(BIRDIE_PREMIUM_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  });
   
   const handleGetPremium = () => {
+    try {
+      localStorage.setItem(BIRDIE_PREMIUM_KEY, 'true');
+      setIsPremium(true);
+    } catch {
+      // Keep UX working even if storage fails in private browsing.
+    }
+
     toast({
       title: "Premium subscription",
-      description: "This feature is not available in the MVP version.",
+      description: isPremium
+        ? "Your Premium access is already active."
+        : "Premium is now active on this device.",
     });
   };
 
@@ -152,7 +170,7 @@ export default function PremiumPage() {
             onClick={handleGetPremium}
             className="w-full py-3 bg-yellow-500 text-white rounded-full font-medium shadow-md hover:bg-yellow-600 transition mb-4"
           >
-            Get Premium
+            {isPremium ? 'Premium Active' : 'Get Premium'}
           </Button>
           
           <p className="text-xs text-center text-gray-500">

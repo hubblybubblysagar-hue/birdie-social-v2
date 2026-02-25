@@ -108,10 +108,18 @@ export function useChatStore(userId: string) {
   ): Promise<Message> => {
     const message = await proposeTeeTime(matchId, currentUserId, data);
 
-    setMessagesByMatch(prev => ({
-      ...prev,
-      [matchId]: [...(prev[matchId] || []), message]
-    }));
+    setMessagesByMatch(prev => {
+      const existing = prev[matchId] || [];
+      // Avoid duplicate proposal cards when mock storage and React state share object references.
+      if (existing.some((m) => m.id === message.id)) {
+        return prev;
+      }
+
+      return {
+        ...prev,
+        [matchId]: [...existing, message]
+      };
+    });
 
     await loadMatches();
     return message;

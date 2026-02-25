@@ -14,7 +14,7 @@ export interface TeeTimeFormValues {
 interface TeeTimeProposalSheetProps {
   isOpen: boolean;
   onClose: () => void;
-  onSubmit: (values: TeeTimeFormValues) => void;
+  onSubmit: (values: TeeTimeFormValues) => void | Promise<void>;
   courses: Course[];
   initialCourseName?: string;
   initialDate?: string;
@@ -37,6 +37,7 @@ export function TeeTimeProposalSheet({
   const [date, setDate] = useState(initialDate || '');
   const [note, setNote] = useState('');
   const [showSuggestions, setShowSuggestions] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   useEffect(() => {
     setCourseQuery(initialCourseName || '');
@@ -44,6 +45,7 @@ export function TeeTimeProposalSheet({
     setNote('');
     setSelectedCourseId(undefined);
     setShowSuggestions(false);
+    setIsSubmitting(false);
   }, [initialCourseName, initialDate, isOpen]);
 
   const filteredCourses = useMemo(() => {
@@ -51,7 +53,9 @@ export function TeeTimeProposalSheet({
     return courses.filter((c) => c.name.toLowerCase().includes(courseQuery.toLowerCase())).slice(0, 10);
   }, [courses, courseQuery]);
 
-  const handleSubmit = () => {
+  const handleSubmit = async () => {
+    if (isSubmitting) return;
+
     const courseName = selectedCourseId
       ? courses.find((c) => c.id === selectedCourseId)?.name || courseQuery
       : courseQuery;
@@ -60,12 +64,17 @@ export function TeeTimeProposalSheet({
       return;
     }
 
-    onSubmit({
-      courseId: selectedCourseId,
-      courseName,
-      date,
-      note: note.trim() || undefined,
-    });
+    setIsSubmitting(true);
+    try {
+      await onSubmit({
+        courseId: selectedCourseId,
+        courseName,
+        date,
+        note: note.trim() || undefined,
+      });
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   return (
@@ -148,10 +157,10 @@ export function TeeTimeProposalSheet({
             </Button>
             <Button
               onClick={handleSubmit}
-              disabled={!courseQuery || !date}
+              disabled={!courseQuery || !date || isSubmitting}
               className="flex-1 bg-emerald-700 hover:bg-emerald-800 text-white"
             >
-              {ctaLabel}
+              {isSubmitting ? 'Sending...' : ctaLabel}
             </Button>
           </div>
         </div>
