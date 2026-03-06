@@ -3,6 +3,7 @@
     "name": "Birdie Social",
     "slug": "birdie-social",
     "version": "1.0.0",
+    "scheme": "birdiesocial",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
@@ -12,23 +13,38 @@
       "backgroundColor": "#ffffff"
     },
     "ios": {
+      "bundleIdentifier": "com.trybirdiesocial.app",
       "supportsTablet": true,
       "infoPlist": {
-        "NSLocationWhenInUseUsageDescription": "This app needs access to your location to find golfers near you for better matching."
+        "NSLocationWhenInUseUsageDescription": "This app needs access to your location to find golfers near you for better matching.",
+        "NSUserNotificationsUsageDescription": "This app sends notifications for messages, matches, and tee time invitations."
       }
     },
     "android": {
+      "package": "com.trybirdiesocial.app",
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#ffffff"
       },
+      "softwareKeyboardLayoutMode": "pan",
       "edgeToEdgeEnabled": true,
       "predictiveBackGestureEnabled": false,
       "permissions": [
         "ACCESS_COARSE_LOCATION",
-        "ACCESS_FINE_LOCATION"
-      ]
+        "ACCESS_FINE_LOCATION",
+        "POST_NOTIFICATIONS"
+      ],
+      "useNextNotificationsApi": true
     },
+    "plugins": [
+      [
+        "expo-notifications",
+        {
+          "icon": "./assets/icon.png",
+          "color": "#10b981"
+        }
+      ]
+    ],
     "web": {
       "favicon": "./assets/favicon.png"
     }

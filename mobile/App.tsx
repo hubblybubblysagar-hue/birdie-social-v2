@@ -1,57 +1,134 @@
 import { StatusBar } from 'expo-status-bar';
 import { StyleSheet, View, Text, ActivityIndicator, Platform, Animated } from 'react-native';
-import { WebView } from 'react-native-webview';
-import { useState, useRef, useEffect } from 'react';
+import { WebView, WebViewMessageEvent } from 'react-native-webview';
+import { useState, useRef, useEffect, useMemo } from 'react';
 import Constants from 'expo-constants';
 import * as Location from 'expo-location';
 import { Video, AVPlaybackStatus, ResizeMode } from 'expo-av';
+import * as Notifications from 'expo-notifications';
+import * as Device from 'expo-device';
+
+type BridgeMessage =
+  | { type: 'GET_LOCATION'; requestId?: string }
+  | { type: 'WEB_AUTH_TOKEN'; token?: string | null };
+
+Notifications.setNotificationHandler({
+  handleNotification: async () => ({
+    shouldShowAlert: true,
+    shouldPlaySound: true,
+    shouldSetBadge: true,
+    shouldShowBanner: true,
+    shouldShowList: true,
+  }),
+});
+
+async function registerForPushNotificationsAsync(): Promise<string | null> {
+  if (!Device.isDevice) {
+    console.warn('Push notifications require a physical device');
+    return null;
+  }
+
+  if (Platform.OS === 'android') {
+    await Notifications.setNotificationChannelAsync('default', {
+      name: 'default',
+      importance: Notifications.AndroidImportance.MAX,
+      vibrationPattern: [0, 250, 250, 250],
+      lightColor: '#10b981',
+    });
+  }
+
+  const { status: existingStatus } = await Notifications.getPermissionsAsync();
+  let finalStatus = existingStatus;
+  if (existingStatus !== 'granted') {
+    const { status } = await Notifications.requestPermissionsAsync();
+    finalStatus = status;
+  }
+  if (finalStatus !== 'granted') {
+    console.warn('Push notification permission denied');
+    return null;
+  }
+
+  const projectId =
+    Constants.expoConfig?.extra?.eas?.projectId ??
+    (Constants as any).easConfig?.projectId;
+  if (!projectId) {
+    console.warn('Missing EAS project ID; cannot fetch Expo push token');
+    return null;
+  }
+
+  const tokenResponse = await Notifications.getExpoPushTokenAsync({ projectId });
+  return tokenResponse.data ?? null;
+}
 
 export default function App() {
+  const isExpoGoRuntime =
+    Constants.appOwnership === 'expo' ||
+    Constants.executionEnvironment === 'storeClient';
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [locationPermission, setLocationPermission] = useState<boolean | null>(null);
-  const [showIntroVideo, setShowIntroVideo] = useState(true);
+  const [showIntroVideo, setShowIntroVideo] = useState(!isExpoGoRuntime);
   const [videoStatus, setVideoStatus] = useState<AVPlaybackStatus | null>(null);
   const [videoOpacity] = useState(new Animated.Value(1));
-  const [videoStartTime] = useState(Date.now());
+  const [authToken, setAuthToken] = useState<string | null>(null);
+  const [pushRegistrationState, setPushRegistrationState] = useState<'idle' | 'success' | 'failed'>('idle');
   const webViewRef = useRef<WebView>(null);
+  const lastRegisteredPushTokenRef = useRef<string | null>(null);
+  const pushRegistrationInFlightRef = useRef(false);
 
-  // Get the server URL - automatically uses the same IP that Expo/Metro uses
-  // This means if Expo Go can load your app, the WebView can reach the backend
-  const getServerUrl = () => {
+  const appBaseUrl = useMemo(() => {
     // Backend REST API port (matches server/index.ts -> 5000)
     const SERVER_PORT = 5000;
 
-    // Option 1: Use environment variable if set (for Cloudflare/ngrok tunnels)
+    const isStandalone = Constants.executionEnvironment === 'standalone';
+
+    const extractHost = (value?: string | null) => {
+      if (!value || typeof value !== 'string') return null;
+      return value.split(':')[0] || null;
+    };
+
+    // Option 1: Explicit production/dev base URL
     const envUrl = process.env.EXPO_PUBLIC_SERVER_URL;
     if (envUrl && typeof envUrl === 'string') {
       return envUrl.replace(/\/+$/, '');
     }
 
-    // Option 2: Auto-detect IP from Expo's hostUri (same IP that delivered this JS bundle)
-    // This works because if Expo Go reached Metro, it can likely reach port 5000 too
+    // For standalone builds we must use env-provided URL.
+    if (isStandalone) {
+      return null;
+    }
+
+    // Option 2: Auto-detect local host in Expo Go dev.
     if (Constants.appOwnership === 'expo' || Constants.executionEnvironment === 'storeClient') {
-      const hostUri = Constants.expoConfig?.hostUri;
-      if (hostUri) {
-        const host = hostUri.split(':')[0];
-        console.log(`Auto-detected host from Expo: ${host}`);
-        return `http://${host}:${SERVER_PORT}`;
+      const hostFromExpoConfig = extractHost(Constants.expoConfig?.hostUri);
+      const hostFromManifest = extractHost((Constants as any).manifest?.debuggerHost);
+      const hostFromManifest2 = extractHost((Constants as any).manifest2?.extra?.expoGo?.debuggerHost);
+      const detectedHost = hostFromExpoConfig || hostFromManifest || hostFromManifest2;
+      if (detectedHost) {
+        console.log(`Auto-detected host from Expo runtime: ${detectedHost}`);
+        return `http://${detectedHost}:${SERVER_PORT}`;
       }
     }
 
-    // Option 3: Fallback for web or when hostUri unavailable
-    // On web, localhost works; on device, this will fail (but we should have hostUri)
+    // Option 3: Fallback for web or simulator dev.
     if (Platform.OS === 'web') {
       return `http://localhost:${SERVER_PORT}`;
     }
 
-    // Last resort fallback - this IP should be updated if auto-detection fails
-    console.warn('Could not auto-detect server IP, using fallback');
-    return `http://192.168.1.100:${SERVER_PORT}`;
-  };
+    console.warn('Could not auto-detect server IP; falling back to localhost. Set EXPO_PUBLIC_SERVER_URL for physical devices.');
+    return `http://localhost:${SERVER_PORT}`;
+  }, []);
 
-  const serverUrl = getServerUrl();
-  console.log('Connecting to server URL:', serverUrl);
+  useEffect(() => {
+    if (appBaseUrl) {
+      console.log('Connecting to app URL:', appBaseUrl);
+      return;
+    }
+    setError(
+      'Missing EXPO_PUBLIC_SERVER_URL for production build.\n\nSet this env var to your deployed app URL (for example: https://app.birdiesocial.com) in EAS build profile env settings.'
+    );
+    setIsLoading(false);
+  }, [appBaseUrl]);
 
   // Handle video playback completion with fade animation
   useEffect(() => {
@@ -152,9 +229,59 @@ export default function App() {
     }
   };
 
-  const handleWebViewMessage = async (event: any) => {
+  const registerPushTokenWithBackend = async (token: string) => {
+    if (!appBaseUrl || !authToken) return;
+    if (lastRegisteredPushTokenRef.current === token) return;
+    if (pushRegistrationInFlightRef.current) return;
+
+    pushRegistrationInFlightRef.current = true;
     try {
-      const message = JSON.parse(event.nativeEvent.data);
+      const response = await fetch(`${appBaseUrl}/api/push-tokens`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({
+          token,
+          platform: Platform.OS,
+          deviceInfo: `${Device.brand ?? 'unknown'} ${Device.modelName ?? ''}`.trim(),
+        }),
+      });
+
+      if (!response.ok) {
+        const errorText = await response.text();
+        throw new Error(`Push token sync failed: ${response.status} ${errorText}`);
+      }
+
+      lastRegisteredPushTokenRef.current = token;
+      setPushRegistrationState('success');
+    } catch (pushError) {
+      console.error('Error registering push token:', pushError);
+      setPushRegistrationState('failed');
+    } finally {
+      pushRegistrationInFlightRef.current = false;
+    }
+  };
+
+  useEffect(() => {
+    if (!authToken || !appBaseUrl) return;
+
+    (async () => {
+      try {
+        const expoPushToken = await registerForPushNotificationsAsync();
+        if (!expoPushToken) return;
+        await registerPushTokenWithBackend(expoPushToken);
+      } catch (pushError) {
+        console.error('Error during push setup flow:', pushError);
+        setPushRegistrationState('failed');
+      }
+    })();
+  }, [authToken, appBaseUrl]);
+
+  const handleWebViewMessage = async (event: WebViewMessageEvent) => {
+    try {
+      const message = JSON.parse(event.nativeEvent.data) as BridgeMessage;
 
       if (message.type === 'GET_LOCATION') {
         const locationData = await getCurrentLocation();
@@ -165,6 +292,13 @@ export default function App() {
             ...locationData
           })}, '*');
         `);
+      } else if (message.type === 'WEB_AUTH_TOKEN') {
+        const nextToken = typeof message.token === 'string' && message.token.length > 0 ? message.token : null;
+        setAuthToken(nextToken);
+        if (!nextToken) {
+          lastRegisteredPushTokenRef.current = null;
+          setPushRegistrationState('idle');
+        }
       }
     } catch (error) {
       console.error('Error handling WebView message:', error);
@@ -180,12 +314,12 @@ export default function App() {
 
     const details = detailsParts.length ? `\n\nDetails:\n${detailsParts.join("\n")}\n` : "";
 
-    setError(`Cannot connect to ${serverUrl}.${details}
+    setError(`Cannot connect to ${appBaseUrl ?? 'configured app URL'}.${details}
 
 Make sure:
-1. Your development server is running (npm run dev)
-2. Your phone and computer are on the same WiFi network
-3. Update the IP address in mobile/App.tsx to your computer's local IP
+1. Your backend server is running and reachable
+2. EXPO_PUBLIC_SERVER_URL is set for production builds
+3. In local dev, your phone and computer are on the same WiFi network
 
 To find your IP:
 • Windows: Run 'ipconfig' and look for IPv4 Address
@@ -217,7 +351,7 @@ To find your IP:
         <View style={styles.loadingContainer}>
           <ActivityIndicator size="large" color="#10b981" />
           <Text style={styles.loadingText}>Connecting to server...</Text>
-          <Text style={styles.urlText}>{serverUrl}</Text>
+          <Text style={styles.urlText}>{appBaseUrl ?? 'No URL configured'}</Text>
         </View>
       )}
       
@@ -231,7 +365,7 @@ To find your IP:
       {!error && (
         <WebView
           ref={webViewRef}
-          source={{ uri: serverUrl }}
+          source={{ uri: appBaseUrl! }}
           style={styles.webview}
           originWhitelist={["*"]}
           javaScriptEnabled
@@ -256,6 +390,11 @@ To find your IP:
       )}
       
       <StatusBar style="auto" />
+      {pushRegistrationState === 'failed' && !error && (
+        <View style={styles.pushWarning}>
+          <Text style={styles.pushWarningText}>Push setup failed. App features still work; notifications may be delayed.</Text>
+        </View>
+      )}
     </View>
   );
 }
@@ -323,5 +462,22 @@ const styles = StyleSheet.create({
     color: '#666',
     textAlign: 'center',
     lineHeight: 20,
+  },
+  pushWarning: {
+    position: 'absolute',
+    bottom: 8,
+    left: 8,
+    right: 8,
+    backgroundColor: '#fef3c7',
+    borderColor: '#f59e0b',
+    borderWidth: 1,
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+  },
+  pushWarningText: {
+    color: '#92400e',
+    fontSize: 12,
+    textAlign: 'center',
   },
 });

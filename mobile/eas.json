@@ -1,0 +1,32 @@
+{
+  "cli": {
+    "version": ">= 16.0.0"
+  },
+  "build": {
+    "development": {
+      "developmentClient": true,
+      "distribution": "internal",
+      "env": {
+        "EXPO_PUBLIC_SERVER_URL": "http://localhost:5000",
+        "EAS_PROJECT_ID": ""
+      }
+    },
+    "preview": {
+      "distribution": "internal",
+      "env": {
+        "EXPO_PUBLIC_SERVER_URL": "https://app-staging.trybirdiesocial.com",
+        "EAS_PROJECT_ID": ""
+      }
+    },
+    "production": {
+      "autoIncrement": true,
+      "env": {
+        "EXPO_PUBLIC_SERVER_URL": "https://app.trybirdiesocial.com",
+        "EAS_PROJECT_ID": ""
+      }
+    }
+  },
+  "submit": {
+    "production": {}
+  }
+}

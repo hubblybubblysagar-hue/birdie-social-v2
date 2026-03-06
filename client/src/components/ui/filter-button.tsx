@@ -6,6 +6,8 @@ import { FilterPanel } from './filter-panel';
 interface FilterButtonProps {
   currentFilters?: FilterOptions;
   onFiltersChange?: (filters: FilterOptions) => void;
+  isPremium?: boolean;
+  onPremiumRequired?: () => void;
 }
 
 export interface FilterOptions {
@@ -15,7 +17,12 @@ export interface FilterOptions {
   occupation?: string;
 }
 
-export function FilterButton({ currentFilters = {}, onFiltersChange }: FilterButtonProps) {
+export function FilterButton({
+  currentFilters = {},
+  onFiltersChange,
+  isPremium = true,
+  onPremiumRequired,
+}: FilterButtonProps) {
   const [isExpanded, setIsExpanded] = useState(false);
 
   const handleFiltersChange = (filters: FilterOptions) => {
@@ -37,7 +44,13 @@ export function FilterButton({ currentFilters = {}, onFiltersChange }: FilterBut
       )}
 
       <Button
-        onClick={() => setIsExpanded(!isExpanded)}
+        onClick={() => {
+          if (!isPremium) {
+            onPremiumRequired?.();
+            return;
+          }
+          setIsExpanded(!isExpanded);
+        }}
         variant="outline"
         className="w-full max-w-[440px] mx-auto bg-white/90 backdrop-blur-sm border-gray-200 shadow-sm hover:shadow-md transition-all duration-200"
       >

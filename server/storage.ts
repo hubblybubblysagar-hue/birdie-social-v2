@@ -6,7 +6,7 @@ import {
   swipes, type Swipe, type InsertSwipe,
   messages, type Message, type InsertMessage,
   teeTimeMessages, type TeeTimeMessage, type InsertTeeTimeMessage,
-  teeTimes, type TeeTime, type InsertTeeTime,
+  teeTimes, type TeeTime, type InsertTeeTime, type InvitedParticipant,
   posts, type Post, type InsertPost,
   notifications, type Notification, type InsertNotification,
   comments, type Comment, type InsertComment,
@@ -16,15 +16,44 @@ import {
 } from "@shared/schema";
 import session from "express-session";
 import createMemoryStore from "memorystore";
+import { db } from "./db";
+import { and, asc, desc, eq, gte, inArray, ne, or, sql } from "drizzle-orm";
+import { normalizeProfileMedia } from "@shared/profile-media";
 
 const MemoryStore = createMemoryStore(session);
+const FREE_DAILY_SWIPE_LIMIT = 10;
+
+export interface PremiumStatus {
+  isPremium: boolean;
+  premiumPlan: "monthly" | "annual" | null;
+  premiumActivatedAt: Date | null;
+  premiumExpiresAt: Date | null;
+}
+
+export interface SwipeAllowance {
+  allowed: boolean;
+  isPremium: boolean;
+  remaining: number | null;
+  usedToday: number;
+  dailyLimit: number | null;
+}
 
 export interface IStorage {
   // User methods
   getUser(id: number): Promise<User | undefined>;
+  getUserByAuthUserId(authUserId: string): Promise<User | undefined>;
+  getUserByEmail(email: string): Promise<User | undefined>;
   getUserByUsername(username: string): Promise<User | undefined>;
   createUser(user: InsertUser): Promise<User>;
+  upsertUserFromAuth(auth: {
+    authUserId: string;
+    email: string;
+    fullName?: string | null;
+    phoneNumber?: string | null;
+  }): Promise<User>;
   updateUser(id: number, user: Partial<User>): Promise<User | undefined>;
+  getPremiumStatus(userId: number): Promise<PremiumStatus | undefined>;
+  activatePremium(userId: number, plan: "monthly" | "annual"): Promise<PremiumStatus | undefined>;
   
   // Profile methods
   getProfile(userId: number): Promise<Profile | undefined>;
@@ -46,6 +75,7 @@ export interface IStorage {
   checkForMatch(user1Id: number, user2Id: number): Promise<boolean>;
   getSwipedProfiles(userId: number): Promise<number[]>;
   getProfilesWhoLikedMe(userId: number): Promise<number[]>;
+  getSwipeAllowance(userId: number): Promise<SwipeAllowance>;
   getProfilesForSwiping(userId: number): Promise<User[]>;
   
   // Message methods
@@ -55,6 +85,12 @@ export interface IStorage {
   // Tee time methods
   getTeeTime(id: number): Promise<TeeTime | undefined>;
   getTeeTimes(userId: number): Promise<TeeTime[]>;
+  getPendingInvitations(userId: number): Promise<TeeTime[]>;
+  respondToTeeTimeInvitation(
+    teeTimeId: number,
+    inviteeId: string,
+    action: "accepted" | "declined"
+  ): Promise<TeeTime | undefined>;
   createTeeTime(teeTime: InsertTeeTime): Promise<TeeTime>;
 
   // Tee time message methods
@@ -100,7 +136,7 @@ export interface IStorage {
   deactivatePushToken(token: string): Promise<boolean>;
   
   // Session store
-  sessionStore: session.SessionStore;
+  sessionStore: session.Store;
 }
 
 export class MemStorage implements IStorage {
@@ -134,7 +170,7 @@ export class MemStorage implements IStorage {
   currentNotificationPreferencesId: number;
   currentPushTokenId: number;
   
-  sessionStore: session.SessionStore;
+  sessionStore: session.Store;
 
   constructor() {
     this.users = new Map();
@@ -171,14 +207,39 @@ export class MemStorage implements IStorage {
       checkPeriod: 86400000, // 24 hours
     });
     
-    // Seed some courses
-    this.seedCourses();
-    // Seed test users for swipe demo
-    this.seedTestUsers();
-    // Seed mock swipes to create matches
-    this.seedMockSwipes();
-    // Seed mock matches and messages for demo
-    this.seedMockMatchesAndMessages();
+    if (!db) {
+      // Only seed in-memory mode for local demo workflows.
+      this.seedCourses();
+      this.seedTestUsers();
+      this.seedMockSwipes();
+      this.seedMockMatchesAndMessages();
+    }
+  }
+
+  private isPremiumActive(user: User): boolean {
+    if (!user.isPremium) return false;
+    if (!user.premiumExpiresAt) return true;
+    return user.premiumExpiresAt.getTime() > Date.now();
+  }
+
+  private getStartOfToday(): Date {
+    const now = new Date();
+    return new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  }
+
+  private normalizeStringArray(value: unknown): string[] | null {
+    if (!Array.isArray(value)) return null;
+    return value.filter((item): item is string => typeof item === "string");
+  }
+
+  private normalizeProfileMediaArray(value: unknown) {
+    const media = normalizeProfileMedia(value);
+    return media.length > 0 ? media : null;
+  }
+
+  private normalizeNumberArray(value: unknown): number[] | null {
+    if (!Array.isArray(value)) return null;
+    return value.filter((item): item is number => typeof item === "number");
   }
 
   private seedCourses() {
@@ -423,14 +484,19 @@ export class MemStorage implements IStorage {
     ];
 
     testUsers.forEach((userData, index) => {
-      const user = this.createUser(userData);
-      // Create corresponding profile with availability
-      this.createProfile({
-        userId: user.id,
-        preferredCourses: index % 3 === 0 ? ["Pebble Beach Golf Links", "Torrey Pines Golf Course"] : index % 3 === 1 ? ["Augusta National"] : ["Pinehurst No. 2"],
-        availability: availabilityOptions[index],
-        location: userData.address?.split(',')[1]?.trim() || "San Francisco",
-        distancePreference: mockDistances[index]
+      void this.createUser(userData).then((user) => {
+        void this.createProfile({
+          userId: user.id,
+          preferredCourses:
+            index % 3 === 0
+              ? ["Pebble Beach Golf Links", "Torrey Pines Golf Course"]
+              : index % 3 === 1
+                ? ["Augusta National"]
+                : ["Pinehurst No. 2"],
+          availability: availabilityOptions[index],
+          location: userData.address?.split(",")[1]?.trim() || "San Francisco",
+          distancePreference: mockDistances[index],
+        });
       });
     });
   }
@@ -578,38 +644,200 @@ export class MemStorage implements IStorage {
 
   // User methods
   async getUser(id: number): Promise<User | undefined> {
+    if (db) {
+      const [user] = await db.select().from(users).where(eq(users.id, id)).limit(1);
+      return user;
+    }
     return this.users.get(id);
   }
 
+  async getUserByAuthUserId(authUserId: string): Promise<User | undefined> {
+    if (db) {
+      const [user] = await db
+        .select()
+        .from(users)
+        .where(eq(users.authUserId, authUserId as any))
+        .limit(1);
+      return user;
+    }
+    return Array.from(this.users.values()).find((user) => user.authUserId === authUserId);
+  }
+
+  async getUserByEmail(email: string): Promise<User | undefined> {
+    if (db) {
+      const [user] = await db
+        .select()
+        .from(users)
+        .where(sql`lower(${users.email}) = lower(${email})`)
+        .limit(1);
+      return user;
+    }
+    return Array.from(this.users.values()).find((user) => user.email?.toLowerCase() === email.toLowerCase());
+  }
+
   async getUserByUsername(username: string): Promise<User | undefined> {
+    if (db) {
+      const [user] = await db.select().from(users).where(eq(users.username, username)).limit(1);
+      return user;
+    }
     return Array.from(this.users.values()).find(
       (user) => user.username === username,
     );
   }
 
+  async upsertUserFromAuth(auth: {
+    authUserId: string;
+    email: string;
+    fullName?: string | null;
+    phoneNumber?: string | null;
+  }): Promise<User> {
+    if (db) {
+      const existingByAuthId = await this.getUserByAuthUserId(auth.authUserId);
+      if (existingByAuthId) {
+        const [updated] = await db
+          .update(users)
+          .set({
+            email: auth.email || existingByAuthId.email,
+            fullName: auth.fullName ?? existingByAuthId.fullName,
+            phoneNumber: auth.phoneNumber ?? existingByAuthId.phoneNumber,
+          })
+          .where(eq(users.id, existingByAuthId.id))
+          .returning();
+        return updated;
+      }
+
+      const existingByEmail = await this.getUserByEmail(auth.email);
+      if (existingByEmail) {
+        const [updated] = await db
+          .update(users)
+          .set({
+            authUserId: auth.authUserId as any,
+            phoneNumber: auth.phoneNumber ?? existingByEmail.phoneNumber,
+          })
+          .where(eq(users.id, existingByEmail.id))
+          .returning();
+        return updated;
+      }
+
+      const usernameBase = auth.email.split("@")[0] || "user";
+      const username = `${usernameBase}_${Math.random().toString(36).slice(2, 7)}`;
+      return this.createUser({
+        authUserId: auth.authUserId as any,
+        email: auth.email,
+        username,
+        password: "supabase-managed",
+        fullName: auth.fullName ?? usernameBase,
+        phoneNumber: auth.phoneNumber ?? undefined,
+      });
+    }
+
+    const existingByAuthId = await this.getUserByAuthUserId(auth.authUserId);
+    if (existingByAuthId) {
+      const updated: User = {
+        ...existingByAuthId,
+        email: auth.email || existingByAuthId.email,
+        fullName: auth.fullName ?? existingByAuthId.fullName,
+        phoneNumber: auth.phoneNumber ?? existingByAuthId.phoneNumber,
+      };
+      this.users.set(updated.id, updated);
+      return updated;
+    }
+
+    const existingByEmail = await this.getUserByEmail(auth.email);
+    if (existingByEmail) {
+      const updated: User = {
+        ...existingByEmail,
+        authUserId: auth.authUserId,
+        phoneNumber: auth.phoneNumber ?? existingByEmail.phoneNumber,
+      };
+      this.users.set(updated.id, updated);
+      return updated;
+    }
+
+    const usernameBase = auth.email.split("@")[0] || "user";
+    const username = `${usernameBase}_${Math.random().toString(36).slice(2, 7)}`;
+    return this.createUser({
+      authUserId: auth.authUserId,
+      email: auth.email,
+      username,
+      password: "supabase-managed",
+      fullName: auth.fullName ?? usernameBase,
+      phoneNumber: auth.phoneNumber ?? undefined,
+    });
+  }
+
   async createUser(insertUser: InsertUser): Promise<User> {
+    if (db) {
+      const [user] = await db
+        .insert(users)
+        .values({
+          ...insertUser,
+          authUserId: (insertUser.authUserId ?? null) as any,
+          email: insertUser.email ?? null,
+          age: insertUser.age ?? null,
+          phoneNumber: insertUser.phoneNumber ?? null,
+          phoneVerifiedAt: insertUser.phoneVerifiedAt ?? null,
+          phoneVerificationRequired: true,
+          profilePicture: insertUser.profilePicture ?? null,
+          profilePhotos: this.normalizeStringArray(insertUser.profilePhotos),
+          profileMedia: this.normalizeProfileMediaArray(insertUser.profileMedia),
+          bio: insertUser.bio ?? null,
+          handicap: insertUser.handicap ?? null,
+          skillLevel: insertUser.skillLevel ?? null,
+          occupation: insertUser.occupation ?? null,
+          gender: insertUser.gender ?? null,
+          location: insertUser.location ?? null,
+          address: insertUser.address ?? null,
+          timezone: insertUser.timezone ?? null,
+          clubMembership: insertUser.clubMembership ?? null,
+        })
+        .returning();
+      return user;
+    }
+
     const id = this.currentUserId++;
     const createdAt = new Date();
     const user: User = { 
       ...insertUser, 
       id, 
       createdAt,
+      authUserId: insertUser.authUserId ?? null,
+      email: insertUser.email ?? null,
       age: insertUser.age ?? null,
+      phoneNumber: insertUser.phoneNumber ?? null,
+      phoneVerifiedAt: insertUser.phoneVerifiedAt ?? null,
+      phoneVerificationRequired: true,
       profilePicture: insertUser.profilePicture ?? null,
-      profilePhotos: insertUser.profilePhotos ?? null,
+      profilePhotos: this.normalizeStringArray(insertUser.profilePhotos),
+      profileMedia: this.normalizeProfileMediaArray(insertUser.profileMedia),
       bio: insertUser.bio ?? null,
       handicap: insertUser.handicap ?? null,
       skillLevel: insertUser.skillLevel ?? null,
       occupation: insertUser.occupation ?? null,
       gender: insertUser.gender ?? null,
+      location: insertUser.location ?? null,
       address: insertUser.address ?? null,
+      timezone: insertUser.timezone ?? null,
       clubMembership: insertUser.clubMembership ?? null,
+      isPremium: false,
+      premiumPlan: null,
+      premiumActivatedAt: null,
+      premiumExpiresAt: null,
     };
     this.users.set(id, user);
     return user;
   }
   
   async updateUser(id: number, userData: Partial<User>): Promise<User | undefined> {
+    if (db) {
+      const [updated] = await db
+        .update(users)
+        .set(userData as any)
+        .where(eq(users.id, id))
+        .returning();
+      return updated;
+    }
+
     const user = await this.getUser(id);
     if (!user) return undefined;
     
@@ -617,21 +845,82 @@ export class MemStorage implements IStorage {
     this.users.set(id, updatedUser);
     return updatedUser;
   }
+
+  async getPremiumStatus(userId: number): Promise<PremiumStatus | undefined> {
+    const user = await this.getUser(userId);
+    if (!user) return undefined;
+
+    return {
+      isPremium: this.isPremiumActive(user),
+      premiumPlan: (user.premiumPlan as "monthly" | "annual" | null) ?? null,
+      premiumActivatedAt: user.premiumActivatedAt ?? null,
+      premiumExpiresAt: user.premiumExpiresAt ?? null,
+    };
+  }
+
+  async activatePremium(userId: number, plan: "monthly" | "annual"): Promise<PremiumStatus | undefined> {
+    const user = await this.getUser(userId);
+    if (!user) return undefined;
+
+    const premiumActivatedAt = new Date();
+    const premiumExpiresAt = new Date(premiumActivatedAt);
+    premiumExpiresAt.setDate(premiumExpiresAt.getDate() + (plan === "annual" ? 365 : 30));
+
+    if (db) {
+      await db
+        .update(users)
+        .set({
+          isPremium: true,
+          premiumPlan: plan,
+          premiumActivatedAt,
+          premiumExpiresAt,
+        })
+        .where(eq(users.id, userId));
+    } else {
+      const updatedUser: User = {
+        ...user,
+        isPremium: true,
+        premiumPlan: plan,
+        premiumActivatedAt,
+        premiumExpiresAt,
+      };
+      this.users.set(userId, updatedUser);
+    }
+    return this.getPremiumStatus(userId);
+  }
   
   // Profile methods
   async getProfile(userId: number): Promise<Profile | undefined> {
+    if (db) {
+      const [profile] = await db.select().from(profiles).where(eq(profiles.userId, userId)).limit(1);
+      return profile;
+    }
     return Array.from(this.profiles.values()).find(
       (profile) => profile.userId === userId,
     );
   }
   
   async createProfile(profile: InsertProfile): Promise<Profile> {
+    if (db) {
+      const [created] = await db
+        .insert(profiles)
+        .values({
+          ...profile,
+          preferredCourses: this.normalizeStringArray(profile.preferredCourses),
+          availability: this.normalizeStringArray(profile.availability),
+          location: profile.location ?? null,
+          distancePreference: profile.distancePreference ?? null,
+        })
+        .returning();
+      return created;
+    }
+
     const id = this.currentProfileId++;
     const newProfile: Profile = { 
       ...profile, 
       id,
-      preferredCourses: profile.preferredCourses ?? null,
-      availability: profile.availability ?? null,
+      preferredCourses: this.normalizeStringArray(profile.preferredCourses),
+      availability: this.normalizeStringArray(profile.availability),
       location: profile.location ?? null,
       distancePreference: profile.distancePreference ?? null,
     };
@@ -640,6 +929,15 @@ export class MemStorage implements IStorage {
   }
   
   async updateProfile(userId: number, profileData: Partial<Profile>): Promise<Profile | undefined> {
+    if (db) {
+      const [updated] = await db
+        .update(profiles)
+        .set(profileData as any)
+        .where(eq(profiles.userId, userId))
+        .returning();
+      return updated;
+    }
+
     const profile = await this.getProfile(userId);
     if (!profile) return undefined;
     
@@ -650,32 +948,84 @@ export class MemStorage implements IStorage {
   
   // Course methods
   async getCourse(id: number): Promise<Course | undefined> {
+    if (db) {
+      const [course] = await db.select().from(courses).where(eq(courses.id, id)).limit(1);
+      return course;
+    }
     return this.courses.get(id);
   }
   
   async getCourses(): Promise<Course[]> {
+    if (db) {
+      return db.select().from(courses);
+    }
     return Array.from(this.courses.values());
   }
   
   async createCourse(course: InsertCourse): Promise<Course> {
+    if (db) {
+      const [created] = await db
+        .insert(courses)
+        .values({
+          name: course.name,
+          location: course.location,
+          description: course.description ?? null,
+          imageUrl: course.imageUrl ?? null,
+          priceRange: course.priceRange ?? null,
+          rating: course.rating ?? null,
+        })
+        .returning();
+      return created;
+    }
+
     const id = this.currentCourseId++;
-    const newCourse: Course = { ...course, id };
+    const newCourse: Course = {
+      id,
+      name: course.name,
+      location: course.location,
+      description: course.description ?? null,
+      imageUrl: course.imageUrl ?? null,
+      priceRange: course.priceRange ?? null,
+      rating: course.rating ?? null,
+    };
     this.courses.set(id, newCourse);
     return newCourse;
   }
   
   // Match methods
   async getMatch(id: number): Promise<Match | undefined> {
+    if (db) {
+      const [match] = await db.select().from(matches).where(eq(matches.id, id)).limit(1);
+      return match;
+    }
     return this.matches.get(id);
   }
   
   async getMatches(userId: number): Promise<Match[]> {
+    if (db) {
+      return db
+        .select()
+        .from(matches)
+        .where(or(eq(matches.user1Id, userId), eq(matches.user2Id, userId)))
+        .orderBy(desc(matches.matchedAt));
+    }
     return Array.from(this.matches.values()).filter(
       (match) => match.user1Id === userId || match.user2Id === userId
     );
   }
   
   async createMatch(match: InsertMatch): Promise<Match> {
+    if (db) {
+      const [created] = await db
+        .insert(matches)
+        .values({
+          ...match,
+          matchedAt: new Date(),
+        })
+        .returning();
+      return created;
+    }
+
     const id = this.currentMatchId++;
     const matchedAt = new Date();
     const newMatch: Match = { ...match, id, matchedAt };
@@ -685,6 +1035,17 @@ export class MemStorage implements IStorage {
   
   // Swipe methods
   async createSwipe(swipe: InsertSwipe): Promise<Swipe> {
+    if (db) {
+      const [created] = await db
+        .insert(swipes)
+        .values({
+          ...swipe,
+          createdAt: new Date(),
+        })
+        .returning();
+      return created;
+    }
+
     const id = this.currentSwipeId++;
     const createdAt = new Date();
     const newSwipe: Swipe = { ...swipe, id, createdAt };
@@ -693,6 +1054,21 @@ export class MemStorage implements IStorage {
   }
   
   async checkForMatch(user1Id: number, user2Id: number): Promise<boolean> {
+    if (db) {
+      const [existingSwipe] = await db
+        .select({ id: swipes.id })
+        .from(swipes)
+        .where(
+          and(
+            eq(swipes.swiperId, user2Id),
+            eq(swipes.swipeeId, user1Id),
+            eq(swipes.direction, "right"),
+          ),
+        )
+        .limit(1);
+      return Boolean(existingSwipe);
+    }
+
     // Check if user2 has already swiped right on user1
     const existingSwipe = Array.from(this.swipes.values()).find(
       (swipe) => swipe.swiperId === user2Id && swipe.swipeeId === user1Id && swipe.direction === "right"
@@ -702,6 +1078,14 @@ export class MemStorage implements IStorage {
   }
   
   async getSwipedProfiles(userId: number): Promise<number[]> {
+    if (db) {
+      const rows = await db
+        .select({ swipeeId: swipes.swipeeId })
+        .from(swipes)
+        .where(eq(swipes.swiperId, userId));
+      return rows.map((row) => row.swipeeId);
+    }
+
     // Get all profiles this user has swiped on (either left or right)
     const swipedProfiles = Array.from(this.swipes.values())
       .filter((swipe) => swipe.swiperId === userId)
@@ -711,36 +1095,179 @@ export class MemStorage implements IStorage {
   }
   
   async getProfilesWhoLikedMe(userId: number): Promise<number[]> {
+    if (db) {
+      const activeMatches = await db
+        .select({ user1Id: matches.user1Id, user2Id: matches.user2Id })
+        .from(matches)
+        .where(
+          and(
+            eq(matches.status, "active"),
+            or(eq(matches.user1Id, userId), eq(matches.user2Id, userId)),
+          ),
+        );
+      const matchedUserIds = new Set(
+        activeMatches.map((match) => (match.user1Id === userId ? match.user2Id : match.user1Id)),
+      );
+
+      const rows = await db
+        .select({ swiperId: swipes.swiperId })
+        .from(swipes)
+        .where(and(eq(swipes.swipeeId, userId), eq(swipes.direction, "right")));
+      return rows
+        .map((row) => row.swiperId)
+        .filter((swiperId) => !matchedUserIds.has(swiperId));
+    }
+
     // Get profiles who have swiped right on this user
+    const matchedUserIds = new Set(
+      Array.from(this.matches.values())
+        .filter((match) => match.status === "active" && (match.user1Id === userId || match.user2Id === userId))
+        .map((match) => (match.user1Id === userId ? match.user2Id : match.user1Id)),
+    );
+
     const profilesWhoLikedMe = Array.from(this.swipes.values())
-      .filter((swipe) => swipe.swipeeId === userId && swipe.direction === "right")
+      .filter((swipe) => swipe.swipeeId === userId && swipe.direction === "right" && !matchedUserIds.has(swipe.swiperId))
       .map((swipe) => swipe.swiperId);
     
     return profilesWhoLikedMe;
   }
+
+  async getSwipeAllowance(userId: number): Promise<SwipeAllowance> {
+    const user = await this.getUser(userId);
+    if (!user) {
+      return {
+        allowed: false,
+        isPremium: false,
+        remaining: 0,
+        usedToday: 0,
+        dailyLimit: FREE_DAILY_SWIPE_LIMIT,
+      };
+    }
+
+    const isPremium = this.isPremiumActive(user);
+    if (isPremium) {
+      return {
+        allowed: true,
+        isPremium: true,
+        remaining: null,
+        usedToday: 0,
+        dailyLimit: null,
+      };
+    }
+
+    let usedToday = 0;
+    if (db) {
+      const startOfToday = this.getStartOfToday();
+      const [result] = await db
+        .select({ count: sql<number>`count(*)` })
+        .from(swipes)
+        .where(and(eq(swipes.swiperId, userId), gte(swipes.createdAt, startOfToday)));
+      usedToday = Number(result?.count ?? 0);
+    } else {
+      const startOfToday = this.getStartOfToday().getTime();
+      usedToday = Array.from(this.swipes.values()).filter(
+        (swipe) => swipe.swiperId === userId && (swipe.createdAt?.getTime() ?? 0) >= startOfToday,
+      ).length;
+    }
+
+    const remaining = Math.max(0, FREE_DAILY_SWIPE_LIMIT - usedToday);
+    return {
+      allowed: remaining > 0,
+      isPremium: false,
+      remaining,
+      usedToday,
+      dailyLimit: FREE_DAILY_SWIPE_LIMIT,
+    };
+  }
   
   async getProfilesForSwiping(userId: number): Promise<User[]> {
+    const currentUser = await this.getUser(userId);
+    const currentUserAge = currentUser?.age;
+    const currentUserLocation = currentUser?.location ?? currentUser?.address ?? null;
+
     // Get already swiped profiles to exclude
     const swipedProfileIds = await this.getSwipedProfiles(userId);
     
     // Also exclude the current user
     swipedProfileIds.push(userId);
     
+    const candidateUsers = db
+      ? await db.select().from(users).where(ne(users.id, userId))
+      : Array.from(this.users.values());
+
     // Return all users not in the swiped list
-    const profilesToSwipe = Array.from(this.users.values())
-      .filter((user) => !swipedProfileIds.includes(user.id));
-    
-    return profilesToSwipe;
+    const filteredProfiles = candidateUsers
+      .filter((user) => !swipedProfileIds.includes(user.id))
+      .filter((user) => {
+        // If current user's age is missing, keep legacy behavior.
+        if (currentUserAge == null) return true;
+        // If candidate age is missing, exclude them from age-gated results.
+        if (user.age == null) return false;
+
+        const currentUserIsAdult = currentUserAge >= 18;
+        const candidateIsAdult = user.age >= 18;
+
+        // Adults see adults; minors see minors.
+        return currentUserIsAdult === candidateIsAdult;
+      });
+
+    const nearProfiles: User[] = [];
+    const midProfiles: User[] = [];
+    const farProfiles: User[] = [];
+
+    for (const user of filteredProfiles) {
+      const bucket = this.proximityBucket(
+        currentUserLocation,
+        user.location ?? user.address ?? null,
+      );
+      if (bucket === "near") nearProfiles.push(user);
+      else if (bucket === "mid") midProfiles.push(user);
+      else farProfiles.push(user);
+    }
+
+    // Progressive expansion:
+    // 1) near radius first, 2) same-region expansion, 3) global fallback.
+    const targetPoolSize = 12;
+    if (nearProfiles.length >= targetPoolSize) {
+      return nearProfiles;
+    }
+
+    const nearPlusMid = [...nearProfiles, ...midProfiles];
+    if (nearPlusMid.length >= targetPoolSize) {
+      return nearPlusMid;
+    }
+
+    return [...nearPlusMid, ...farProfiles];
   }
   
   // Message methods
   async getMessages(matchId: number): Promise<Message[]> {
+    if (db) {
+      return db
+        .select()
+        .from(messages)
+        .where(eq(messages.matchId, matchId))
+        .orderBy(asc(messages.sentAt));
+    }
+
     return Array.from(this.messages.values())
       .filter((message) => message.matchId === matchId)
-      .sort((a, b) => a.sentAt.getTime() - b.sentAt.getTime());
+      .sort((a, b) => (a.sentAt?.getTime() ?? 0) - (b.sentAt?.getTime() ?? 0));
   }
   
   async createMessage(message: InsertMessage): Promise<Message> {
+    if (db) {
+      const [created] = await db
+        .insert(messages)
+        .values({
+          ...message,
+          sentAt: new Date(),
+          isRead: false,
+        })
+        .returning();
+      return created;
+    }
+
     const id = this.currentMessageId++;
     const sentAt = new Date();
     const newMessage: Message = { ...message, id, sentAt, isRead: false };
@@ -750,12 +1277,32 @@ export class MemStorage implements IStorage {
 
   // Tee time message methods
   async getTeeTimeMessages(teeTimeId: number): Promise<TeeTimeMessage[]> {
+    if (db) {
+      return db
+        .select()
+        .from(teeTimeMessages)
+        .where(eq(teeTimeMessages.teeTimeId, teeTimeId))
+        .orderBy(asc(teeTimeMessages.sentAt));
+    }
+
     return Array.from(this.teeTimeMessages.values())
       .filter((message) => message.teeTimeId === teeTimeId)
-      .sort((a, b) => a.sentAt.getTime() - b.sentAt.getTime());
+      .sort((a, b) => (a.sentAt?.getTime() ?? 0) - (b.sentAt?.getTime() ?? 0));
   }
 
   async createTeeTimeMessage(message: InsertTeeTimeMessage): Promise<TeeTimeMessage> {
+    if (db) {
+      const [created] = await db
+        .insert(teeTimeMessages)
+        .values({
+          ...message,
+          sentAt: new Date(),
+          isRead: false,
+        })
+        .returning();
+      return created;
+    }
+
     const id = this.currentTeeTimeMessageId++;
     const sentAt = new Date();
     const newMessage: TeeTimeMessage = { ...message, id, sentAt, isRead: false };
@@ -765,56 +1312,295 @@ export class MemStorage implements IStorage {
 
   // Tee time methods
   async getTeeTime(id: number): Promise<TeeTime | undefined> {
+    if (db) {
+      const [teeTime] = await db.select().from(teeTimes).where(eq(teeTimes.id, id)).limit(1);
+      if (!teeTime) return undefined;
+      return {
+        ...teeTime,
+        participants: this.normalizeParticipants(teeTime.participants),
+        invitedParticipants: this.normalizeInvitedParticipants(teeTime.invitedParticipants),
+      };
+    }
     return this.teeTimes.get(id);
+  }
+
+  private normalizeInvitedParticipants(
+    invitedParticipants?: InvitedParticipant[] | null
+  ): InvitedParticipant[] {
+    return (invitedParticipants ?? []).map((invited) => ({
+      ...invited,
+      status: invited.status ?? "pending",
+    }));
+  }
+
+  private normalizeParticipants(participants?: unknown): number[] | null {
+    return this.normalizeNumberArray(participants);
+  }
+
+  private normalizeLocationParts(value?: string | null): { city: string; region: string } {
+    if (!value) return { city: "", region: "" };
+    const parts = value
+      .split(",")
+      .map((part) => part.trim().toLowerCase())
+      .filter(Boolean);
+    return {
+      city: parts[0] ?? "",
+      region: parts[1] ?? "",
+    };
+  }
+
+  private proximityBucket(
+    currentLocation?: string | null,
+    candidateLocation?: string | null,
+  ): "near" | "mid" | "far" {
+    const current = this.normalizeLocationParts(currentLocation);
+    const candidate = this.normalizeLocationParts(candidateLocation);
+
+    if (!current.city || !candidate.city) return "far";
+    if (current.city === candidate.city) return "near";
+    if (current.region && candidate.region && current.region === candidate.region) return "mid";
+    return "far";
   }
   
   async getTeeTimes(userId: number): Promise<TeeTime[]> {
+    if (db) {
+      const allTeeTimes = await db.select().from(teeTimes);
+      return allTeeTimes
+        .filter(
+          (teeTime) =>
+            teeTime.createdBy === userId ||
+            (this.normalizeParticipants(teeTime.participants)?.includes(userId) ?? false),
+        )
+        .map((teeTime) => ({
+          ...teeTime,
+          participants: this.normalizeParticipants(teeTime.participants),
+          invitedParticipants: this.normalizeInvitedParticipants(teeTime.invitedParticipants),
+        }))
+        .sort((a, b) => a.date.getTime() - b.date.getTime());
+    }
+
     return Array.from(this.teeTimes.values())
       .filter((teeTime) => 
         teeTime.createdBy === userId || 
         (teeTime.participants && teeTime.participants.includes(userId))
       )
+      .map((teeTime) => ({
+        ...teeTime,
+        participants: this.normalizeParticipants(teeTime.participants),
+        invitedParticipants: this.normalizeInvitedParticipants(teeTime.invitedParticipants),
+      }))
       .sort((a, b) => a.date.getTime() - b.date.getTime());
+  }
+
+  async getPendingInvitations(userId: number): Promise<TeeTime[]> {
+    if (db) {
+      const inviteeId = String(userId);
+      const allTeeTimes = await db.select().from(teeTimes);
+      return allTeeTimes
+        .filter((teeTime) => {
+          const invitedParticipants = this.normalizeInvitedParticipants(teeTime.invitedParticipants);
+          return invitedParticipants.some(
+            (invited) => invited.id === inviteeId && invited.status === "pending"
+          );
+        })
+        .map((teeTime) => ({
+          ...teeTime,
+          participants: this.normalizeParticipants(teeTime.participants),
+          invitedParticipants: this.normalizeInvitedParticipants(teeTime.invitedParticipants),
+        }))
+        .sort((a, b) => a.date.getTime() - b.date.getTime());
+    }
+
+    const inviteeId = String(userId);
+    return Array.from(this.teeTimes.values())
+      .filter((teeTime) => {
+        const invitedParticipants = this.normalizeInvitedParticipants(teeTime.invitedParticipants);
+        return invitedParticipants.some(
+          (invited) => invited.id === inviteeId && invited.status === "pending"
+        );
+      })
+      .map((teeTime) => ({
+        ...teeTime,
+        participants: this.normalizeParticipants(teeTime.participants),
+        invitedParticipants: this.normalizeInvitedParticipants(teeTime.invitedParticipants),
+      }))
+      .sort((a, b) => a.date.getTime() - b.date.getTime());
+  }
+
+  async respondToTeeTimeInvitation(
+    teeTimeId: number,
+    inviteeId: string,
+    action: "accepted" | "declined"
+  ): Promise<TeeTime | undefined> {
+    const teeTime = await this.getTeeTime(teeTimeId);
+    if (!teeTime) return undefined;
+
+    const normalizedInviteeId = String(inviteeId);
+    const invitedParticipants = this.normalizeInvitedParticipants(teeTime.invitedParticipants);
+    const invitedIndex = invitedParticipants.findIndex(
+      (invited) => invited.id === normalizedInviteeId
+    );
+
+    if (invitedIndex === -1) return undefined;
+
+    const currentStatus = invitedParticipants[invitedIndex].status ?? "pending";
+    if (currentStatus !== "pending") {
+      return {
+        ...teeTime,
+        invitedParticipants,
+      };
+    }
+
+    invitedParticipants[invitedIndex] = {
+      ...invitedParticipants[invitedIndex],
+      status: action,
+    };
+
+    const participants = new Set<number>(teeTime.participants ?? []);
+    if (action === "accepted") {
+      const parsedId = parseInt(normalizedInviteeId, 10);
+      if (!Number.isNaN(parsedId)) {
+        participants.add(parsedId);
+      }
+    }
+
+    const updatedTeeTime: TeeTime = {
+      ...teeTime,
+      participants: Array.from(participants),
+      invitedParticipants,
+    };
+
+    if (db) {
+      const [updated] = await db
+        .update(teeTimes)
+        .set({
+          participants: this.normalizeParticipants(updatedTeeTime.participants),
+          invitedParticipants: this.normalizeInvitedParticipants(updatedTeeTime.invitedParticipants),
+        })
+        .where(eq(teeTimes.id, teeTimeId))
+        .returning();
+      if (!updated) return undefined;
+      return {
+        ...updated,
+        participants: this.normalizeParticipants(updated.participants),
+        invitedParticipants: this.normalizeInvitedParticipants(updated.invitedParticipants),
+      };
+    }
+
+    this.teeTimes.set(teeTimeId, updatedTeeTime);
+    return updatedTeeTime;
   }
   
   async createTeeTime(teeTime: InsertTeeTime): Promise<TeeTime> {
+    if (db) {
+      const [created] = await db
+        .insert(teeTimes)
+        .values({
+          ...teeTime,
+          participants: this.normalizeParticipants(teeTime.participants),
+          invitedParticipants: this.normalizeInvitedParticipants(teeTime.invitedParticipants),
+        })
+        .returning();
+      return {
+        ...created,
+        participants: this.normalizeParticipants(created.participants),
+        invitedParticipants: this.normalizeInvitedParticipants(created.invitedParticipants),
+      };
+    }
+
     const id = this.currentTeeTimeId++;
-    const newTeeTime: TeeTime = { ...teeTime, id };
+    const newTeeTime: TeeTime = {
+      ...teeTime,
+      id,
+      participants: this.normalizeParticipants(teeTime.participants),
+      invitedParticipants: this.normalizeInvitedParticipants(teeTime.invitedParticipants),
+    };
     this.teeTimes.set(id, newTeeTime);
     return newTeeTime;
   }
   
   // Post methods
   async getPost(id: number): Promise<Post | undefined> {
+    if (db) {
+      const [post] = await db.select().from(posts).where(eq(posts.id, id)).limit(1);
+      return post;
+    }
     return this.posts.get(id);
   }
   
   async getPosts(): Promise<Post[]> {
+    if (db) {
+      return db.select().from(posts).orderBy(desc(posts.createdAt));
+    }
     return Array.from(this.posts.values())
-      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+      .sort((a, b) => (b.createdAt?.getTime() ?? 0) - (a.createdAt?.getTime() ?? 0));
   }
   
   async getUserPosts(userId: number): Promise<Post[]> {
+    if (db) {
+      return db
+        .select()
+        .from(posts)
+        .where(eq(posts.userId, userId))
+        .orderBy(desc(posts.createdAt));
+    }
     return Array.from(this.posts.values())
       .filter((post) => post.userId === userId)
-      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+      .sort((a, b) => (b.createdAt?.getTime() ?? 0) - (a.createdAt?.getTime() ?? 0));
   }
   
   async createPost(post: InsertPost): Promise<Post> {
+    if (db) {
+      const [created] = await db
+        .insert(posts)
+        .values({
+          content: post.content,
+          userId: post.userId,
+          imageUrl: post.imageUrl ?? null,
+          courseId: post.courseId ?? null,
+          score: post.score ?? null,
+          playedDate: post.playedDate ?? null,
+          taggedUserIds: this.normalizeNumberArray(post.taggedUserIds),
+          imageUrls: this.normalizeStringArray(post.imageUrls),
+          createdAt: new Date(),
+        })
+        .returning();
+      return created;
+    }
+
     const id = this.currentPostId++;
     const createdAt = new Date();
     const newPost: Post = { 
-      ...post, 
+      content: post.content,
+      userId: post.userId,
       id, 
       createdAt,
-      taggedUserIds: post.taggedUserIds ?? null,
-      imageUrls: post.imageUrls ?? null,
+      imageUrl: post.imageUrl ?? null,
+      courseId: post.courseId ?? null,
+      score: post.score ?? null,
+      playedDate: post.playedDate ?? null,
+      taggedUserIds: this.normalizeNumberArray(post.taggedUserIds),
+      imageUrls: this.normalizeStringArray(post.imageUrls),
     };
     this.posts.set(id, newPost);
     return newPost;
   }
   
   async updatePost(id: number, postUpdate: Partial<Post>): Promise<Post | undefined> {
+    if (db) {
+      const [updated] = await db
+        .update(posts)
+        .set({
+          ...postUpdate,
+          id: undefined,
+          userId: undefined,
+          createdAt: undefined,
+        })
+        .where(eq(posts.id, id))
+        .returning();
+      return updated;
+    }
+
     const existingPost = this.posts.get(id);
     if (!existingPost) return undefined;
     
@@ -829,6 +1615,13 @@ export class MemStorage implements IStorage {
   }
   
   async deletePost(id: number): Promise<boolean> {
+    if (db) {
+      const deletedComments = await db.delete(comments).where(eq(comments.postId, id)).returning({ id: comments.id });
+      const deletedLikes = await db.delete(likes).where(eq(likes.postId, id)).returning({ id: likes.id });
+      const deletedPosts = await db.delete(posts).where(eq(posts.id, id)).returning({ id: posts.id });
+      return deletedPosts.length > 0 || deletedComments.length > 0 || deletedLikes.length > 0;
+    }
+
     const existed = this.posts.has(id);
     this.posts.delete(id);
     // Also delete associated comments and likes
@@ -847,12 +1640,34 @@ export class MemStorage implements IStorage {
   
   // Notification methods
   async getNotifications(userId: number): Promise<Notification[]> {
+    if (db) {
+      return db
+        .select()
+        .from(notifications)
+        .where(eq(notifications.userId, userId))
+        .orderBy(desc(notifications.createdAt));
+    }
+
     return Array.from(this.notifications.values())
       .filter((notification) => notification.userId === userId)
-      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+      .sort((a, b) => (b.createdAt?.getTime() ?? 0) - (a.createdAt?.getTime() ?? 0));
   }
   
   async createNotification(notification: InsertNotification): Promise<Notification> {
+    if (db) {
+      const [created] = await db
+        .insert(notifications)
+        .values({
+          ...notification,
+          createdAt: new Date(),
+          isRead: false,
+          postId: notification.postId ?? null,
+          fromUserId: notification.fromUserId ?? null,
+        })
+        .returning();
+      return created;
+    }
+
     const id = this.currentNotificationId++;
     const createdAt = new Date();
     const newNotification: Notification = { 
@@ -868,6 +1683,15 @@ export class MemStorage implements IStorage {
   }
   
   async markNotificationRead(id: number): Promise<Notification | undefined> {
+    if (db) {
+      const [updated] = await db
+        .update(notifications)
+        .set({ isRead: true })
+        .where(eq(notifications.id, id))
+        .returning();
+      return updated;
+    }
+
     const notification = this.notifications.get(id);
     if (!notification) return undefined;
     
@@ -878,6 +1702,21 @@ export class MemStorage implements IStorage {
   
   // Friends (matches) methods - returns users who have matched with the given user
   async getFriends(userId: number): Promise<User[]> {
+    if (db) {
+      const userMatches = await db
+        .select({ user1Id: matches.user1Id, user2Id: matches.user2Id })
+        .from(matches)
+        .where(
+          and(
+            eq(matches.status, "active"),
+            or(eq(matches.user1Id, userId), eq(matches.user2Id, userId)),
+          ),
+        );
+      const friendIds = userMatches.map((match) => (match.user1Id === userId ? match.user2Id : match.user1Id));
+      if (friendIds.length === 0) return [];
+      return db.select().from(users).where(inArray(users.id, friendIds));
+    }
+
     const userMatches = await this.getMatches(userId);
     const friendIds = userMatches
       .filter(match => match.status === "active")
@@ -895,12 +1734,31 @@ export class MemStorage implements IStorage {
   
   // Comment methods
   async getComments(postId: number): Promise<Comment[]> {
+    if (db) {
+      return db
+        .select()
+        .from(comments)
+        .where(eq(comments.postId, postId))
+        .orderBy(asc(comments.createdAt));
+    }
+
     return Array.from(this.comments.values())
       .filter((comment) => comment.postId === postId)
-      .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
+      .sort((a, b) => (a.createdAt?.getTime() ?? 0) - (b.createdAt?.getTime() ?? 0));
   }
   
   async createComment(comment: InsertComment): Promise<Comment> {
+    if (db) {
+      const [created] = await db
+        .insert(comments)
+        .values({
+          ...comment,
+          createdAt: new Date(),
+        })
+        .returning();
+      return created;
+    }
+
     const id = this.currentCommentId++;
     const createdAt = new Date();
     const newComment: Comment = { ...comment, id, createdAt };
@@ -909,17 +1767,47 @@ export class MemStorage implements IStorage {
   }
   
   async getCommentCount(postId: number): Promise<number> {
+    if (db) {
+      const [result] = await db
+        .select({ count: sql<number>`count(*)` })
+        .from(comments)
+        .where(eq(comments.postId, postId));
+      return Number(result?.count ?? 0);
+    }
+
     return Array.from(this.comments.values())
       .filter((comment) => comment.postId === postId).length;
   }
   
   // Like methods
   async getLikes(postId: number): Promise<Like[]> {
+    if (db) {
+      return db.select().from(likes).where(eq(likes.postId, postId));
+    }
+
     return Array.from(this.likes.values())
       .filter((like) => like.postId === postId);
   }
   
   async createLike(like: InsertLike): Promise<Like> {
+    if (db) {
+      const [existing] = await db
+        .select()
+        .from(likes)
+        .where(and(eq(likes.postId, like.postId), eq(likes.userId, like.userId)))
+        .limit(1);
+      if (existing) return existing;
+
+      const [created] = await db
+        .insert(likes)
+        .values({
+          ...like,
+          createdAt: new Date(),
+        })
+        .returning();
+      return created;
+    }
+
     // Check if already liked
     const existing = Array.from(this.likes.values())
       .find((l) => l.postId === like.postId && l.userId === like.userId);
@@ -935,6 +1823,14 @@ export class MemStorage implements IStorage {
   }
   
   async deleteLike(postId: number, userId: number): Promise<boolean> {
+    if (db) {
+      const deleted = await db
+        .delete(likes)
+        .where(and(eq(likes.postId, postId), eq(likes.userId, userId)))
+        .returning({ id: likes.id });
+      return deleted.length > 0;
+    }
+
     const like = Array.from(this.likes.values())
       .find((l) => l.postId === postId && l.userId === userId);
     if (like) {
@@ -945,22 +1841,83 @@ export class MemStorage implements IStorage {
   }
   
   async getLikeCount(postId: number): Promise<number> {
+    if (db) {
+      const [result] = await db
+        .select({ count: sql<number>`count(*)` })
+        .from(likes)
+        .where(eq(likes.postId, postId));
+      return Number(result?.count ?? 0);
+    }
+
     return Array.from(this.likes.values())
       .filter((like) => like.postId === postId).length;
   }
   
   async hasUserLiked(postId: number, userId: number): Promise<boolean> {
+    if (db) {
+      const [existing] = await db
+        .select({ id: likes.id })
+        .from(likes)
+        .where(and(eq(likes.postId, postId), eq(likes.userId, userId)))
+        .limit(1);
+      return Boolean(existing);
+    }
+
     return Array.from(this.likes.values())
       .some((like) => like.postId === postId && like.userId === userId);
   }
   
   // Notification preferences methods
   async getNotificationPreferences(userId: number): Promise<NotificationPreferences | undefined> {
+    if (db) {
+      const [prefs] = await db
+        .select()
+        .from(notificationPreferences)
+        .where(eq(notificationPreferences.userId, userId))
+        .limit(1);
+      return prefs;
+    }
+
     return Array.from(this.notificationPreferences.values())
       .find((prefs) => prefs.userId === userId);
   }
   
   async upsertNotificationPreferences(userId: number, prefs: Partial<InsertNotificationPreferences>): Promise<NotificationPreferences> {
+    if (db) {
+      const [existing] = await db
+        .select()
+        .from(notificationPreferences)
+        .where(eq(notificationPreferences.userId, userId))
+        .limit(1);
+
+      if (existing) {
+        const [updated] = await db
+          .update(notificationPreferences)
+          .set({
+            ...prefs,
+            userId: undefined,
+            updatedAt: new Date(),
+          })
+          .where(eq(notificationPreferences.userId, userId))
+          .returning();
+        return updated;
+      }
+
+      const [created] = await db
+        .insert(notificationPreferences)
+        .values({
+          userId,
+          newMatches: prefs.newMatches ?? true,
+          newMessages: prefs.newMessages ?? true,
+          teeTimeInvitations: prefs.teeTimeInvitations ?? true,
+          profileInteractions: prefs.profileInteractions ?? true,
+          appNotifications: prefs.appNotifications ?? false,
+          updatedAt: new Date(),
+        })
+        .returning();
+      return created;
+    }
+
     const existing = await this.getNotificationPreferences(userId);
     
     if (existing) {
@@ -993,11 +1950,56 @@ export class MemStorage implements IStorage {
   
   // Push token methods
   async getPushTokens(userId: number): Promise<PushToken[]> {
+    if (db) {
+      return db
+        .select()
+        .from(pushTokens)
+        .where(and(eq(pushTokens.userId, userId), eq(pushTokens.isActive, true)))
+        .orderBy(desc(pushTokens.lastUsedAt));
+    }
+
     return Array.from(this.pushTokens.values())
       .filter((token) => token.userId === userId && token.isActive);
   }
   
   async createPushToken(tokenData: InsertPushToken): Promise<PushToken> {
+    if (db) {
+      const [existing] = await db
+        .select()
+        .from(pushTokens)
+        .where(eq(pushTokens.token, tokenData.token))
+        .limit(1);
+
+      if (existing) {
+        const [updated] = await db
+          .update(pushTokens)
+          .set({
+            userId: tokenData.userId,
+            platform: tokenData.platform,
+            deviceInfo: tokenData.deviceInfo ?? null,
+            isActive: true,
+            lastUsedAt: new Date(),
+          })
+          .where(eq(pushTokens.id, existing.id))
+          .returning();
+        return updated;
+      }
+
+      const [created] = await db
+        .insert(pushTokens)
+        .values({
+          userId: tokenData.userId,
+          token: tokenData.token,
+          platform: tokenData.platform,
+          deviceInfo: tokenData.deviceInfo ?? null,
+          isActive: true,
+          createdAt: new Date(),
+          lastUsedAt: new Date(),
+        })
+        .returning();
+      return created;
+    }
+
     // Check if token already exists
     const existing = Array.from(this.pushTokens.values())
       .find((t) => t.token === tokenData.token);
@@ -1031,6 +2033,14 @@ export class MemStorage implements IStorage {
   }
   
   async deletePushToken(token: string): Promise<boolean> {
+    if (db) {
+      const deleted = await db
+        .delete(pushTokens)
+        .where(eq(pushTokens.token, token))
+        .returning({ id: pushTokens.id });
+      return deleted.length > 0;
+    }
+
     const existing = Array.from(this.pushTokens.values())
       .find((t) => t.token === token);
     
@@ -1042,6 +2052,15 @@ export class MemStorage implements IStorage {
   }
   
   async deactivatePushToken(token: string): Promise<boolean> {
+    if (db) {
+      const updated = await db
+        .update(pushTokens)
+        .set({ isActive: false })
+        .where(eq(pushTokens.token, token))
+        .returning({ id: pushTokens.id });
+      return updated.length > 0;
+    }
+
     const existing = Array.from(this.pushTokens.values())
       .find((t) => t.token === token);
     

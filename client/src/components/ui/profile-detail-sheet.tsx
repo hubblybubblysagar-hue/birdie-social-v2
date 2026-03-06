@@ -1,9 +1,10 @@
-import { useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { UserWithProfile } from '@/types';
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
-import { MapPin, Briefcase, Award, Calendar, MessageCircle, Clock, Info, ChevronLeft, ChevronRight, X } from 'lucide-react';
+import { MapPin, Briefcase, Award, Calendar, MessageCircle, Clock, Info, ChevronLeft, ChevronRight, X, Volume2, VolumeX } from 'lucide-react';
+import { mergeLegacyMedia } from '@shared/profile-media';
 
 interface ProfileDetailSheetProps {
   profile: UserWithProfile | null;
@@ -16,19 +17,42 @@ interface ProfileDetailSheetProps {
 
 export function ProfileDetailSheet({ profile, isOpen, onClose, isMatched = false, onStartChat, onInviteToTeeTime }: ProfileDetailSheetProps) {
   const [currentPhotoIndex, setCurrentPhotoIndex] = useState(0);
+  const [isVideoMuted, setIsVideoMuted] = useState(true);
+  const videoRefs = useRef<Record<number, HTMLVideoElement | null>>({});
   
   if (!profile) return null;
 
   const daysOfWeek = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
   
-  // Get profile photos array
-  const profilePhotos = profile.profilePhotos && profile.profilePhotos.length > 0
-    ? profile.profilePhotos
-    : profile.profilePicture
-      ? [profile.profilePicture]
-      : [`https://ui-avatars.com/api/?name=${profile.fullName}&background=random`];
+  const profileMedia = useMemo(() => {
+    const resolved = mergeLegacyMedia(profile.profileMedia, profile.profilePhotos, profile.profilePicture);
+    if (resolved.length > 0) return resolved;
+    return [{
+      url: `https://ui-avatars.com/api/?name=${profile.fullName}&background=random`,
+      type: 'image' as const,
+      order: 0,
+    }];
+  }, [profile.fullName, profile.profileMedia, profile.profilePhotos, profile.profilePicture]);
 
-  const totalPhotos = profilePhotos.length;
+  const totalPhotos = profileMedia.length;
+  const activeMedia = profileMedia[currentPhotoIndex];
+
+  useEffect(() => {
+    setIsVideoMuted(true);
+  }, [currentPhotoIndex]);
+
+  useEffect(() => {
+    profileMedia.forEach((item, index) => {
+      if (item.type !== 'video') return;
+      const video = videoRefs.current[index];
+      if (!video) return;
+      if (index === currentPhotoIndex && isOpen) {
+        void video.play().catch(() => undefined);
+      } else {
+        video.pause();
+      }
+    });
+  }, [currentPhotoIndex, isOpen, profileMedia]);
 
   const goToPrevPhoto = () => {
     setCurrentPhotoIndex((prev) => (prev > 0 ? prev - 1 : prev));
@@ -61,16 +85,36 @@ export function ProfileDetailSheet({ profile, isOpen, onClose, isMatched = false
           {/* Profile Image Carousel */}
           <div className="relative w-full h-[60vh] mb-6" onClick={handlePhotoClick}>
             {/* Images */}
-            {profilePhotos.map((photo, index) => (
-              <img 
-                key={index}
-                src={photo}
-                alt={`${profile.fullName}'s photo ${index + 1}`}
-                className="absolute inset-0 w-full h-full object-cover transition-opacity duration-300"
-                style={{
-                  opacity: index === currentPhotoIndex ? 1 : 0,
-                }}
-              />
+            {profileMedia.map((item, index) => (
+              item.type === 'video' ? (
+                <video
+                  key={index}
+                  ref={(element) => {
+                    videoRefs.current[index] = element;
+                  }}
+                  src={item.url}
+                  poster={item.posterUrl ?? undefined}
+                  className="absolute inset-0 w-full h-full object-cover transition-opacity duration-300"
+                  style={{
+                    opacity: index === currentPhotoIndex ? 1 : 0,
+                  }}
+                  playsInline
+                  loop
+                  muted={isVideoMuted}
+                  autoPlay={index === currentPhotoIndex && isOpen}
+                  preload="metadata"
+                />
+              ) : (
+                <img
+                  key={index}
+                  src={item.url}
+                  alt={`${profile.fullName}'s photo ${index + 1}`}
+                  className="absolute inset-0 w-full h-full object-cover transition-opacity duration-300"
+                  style={{
+                    opacity: index === currentPhotoIndex ? 1 : 0,
+                  }}
+                />
+              )
             ))}
             
             <div className="absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-transparent" />
@@ -90,7 +134,7 @@ export function ProfileDetailSheet({ profile, isOpen, onClose, isMatched = false
             {/* Photo Indicators */}
             {totalPhotos > 1 && (
               <div className="absolute top-3 left-0 right-0 flex justify-center gap-1 px-4 z-10">
-                {profilePhotos.map((_, index) => (
+                {profileMedia.map((_, index) => (
                   <div
                     key={index}
                     onClick={(e) => {
@@ -114,6 +158,19 @@ export function ProfileDetailSheet({ profile, isOpen, onClose, isMatched = false
                   />
                 ))}
               </div>
+            )}
+
+            {activeMedia?.type === 'video' && (
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setIsVideoMuted((prev) => !prev);
+                }}
+                className="absolute left-4 top-4 w-10 h-10 rounded-full bg-black/50 backdrop-blur-sm flex items-center justify-center text-white hover:bg-black/70 transition-colors z-30"
+                aria-label={isVideoMuted ? "Unmute video" : "Mute video"}
+              >
+                {isVideoMuted ? <VolumeX className="h-5 w-5" /> : <Volume2 className="h-5 w-5" />}
+              </button>
             )}
 
             {/* Navigation Arrows (desktop) */}

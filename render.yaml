@@ -1,0 +1,43 @@
+services:
+  - type: web
+    name: birdie-social-app
+    runtime: node
+    plan: starter
+    rootDir: .
+    autoDeploy: true
+    buildCommand: npm ci && npm run build
+    startCommand: npm run start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: API_PORT
+        value: 10000
+      - key: STORAGE_BACKEND
+        value: database
+      - key: ALLOWED_ORIGINS
+        value: https://app.trybirdiesocial.com,https://trybirdiesocial.com
+      - key: ALLOWED_MOBILE_ORIGINS
+        value: exp://,https://app.trybirdiesocial.com
+      - key: DATABASE_URL
+        sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_ANON_KEY
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: APPLE_SHARED_SECRET
+        sync: false
+      - key: APPLE_WEBHOOK_SECRET
+        sync: false
+      - key: GOOGLE_WEBHOOK_SECRET
+        sync: false
+      - key: GOOGLE_PLAY_PACKAGE_NAME
+        value: com.trybirdiesocial.app
+      - key: ENABLE_MOCK_IAP_VERIFY
+        value: "false"
+      - key: E2E_BYPASS_AUTH
+        value: "false"
+      - key: LOCAL_UI_AUTH_BYPASS
+        value: "false"

@@ -30,6 +30,7 @@ export default function TeeTimesPage() {
   const [showNotificationSettings, setShowNotificationSettings] = useState(false);
   const [chatTeeTime, setChatTeeTime] = useState<TeeTimeWithCourse | null>(null);
   const [participantsTeeTime, setParticipantsTeeTime] = useState<TeeTimeWithCourse | null>(null);
+  const [activeSection, setActiveSection] = useState<'book' | 'invitations'>('book');
 
   // Use chat store to access friends
   const chatStore = useChatStore(user?.id?.toString() || 'current-user');
@@ -45,22 +46,52 @@ export default function TeeTimesPage() {
     queryKey: ['/api/courses'],
   });
 
+  const { data: invitationTeeTimes = [], isLoading: invitationsLoading } = useQuery<TeeTimeWithCourse[]>({
+    queryKey: ['/api/tee-times/invitations'],
+  });
+
   
   // Create tee time mutation
   const createTeeTimeMutation = useMutation({
-    mutationFn: async (data: { courseId?: number, courseName?: string, date: string, participants: number[], invitedFriendIds?: string[], note?: string }) => {
+    mutationFn: async (data: {
+      courseId?: number;
+      courseName?: string;
+      date: string;
+      participants: number[];
+      invitedFriendIds?: string[];
+      invitedParticipants?: Array<{
+        id: string;
+        name: string;
+        photo?: string;
+        handicap?: number;
+        skillLevel?: string;
+        status?: 'pending' | 'accepted' | 'declined';
+      }>;
+      note?: string;
+    }) => {
       console.log('Sending tee time data:', data);
       const requestData: {
         courseId?: number;
         courseName?: string;
         date: string;
         participants: number[];
+        invitedFriendIds?: string[];
+        invitedParticipants?: Array<{
+          id: string;
+          name: string;
+          photo?: string;
+          handicap?: number;
+          skillLevel?: string;
+          status?: 'pending' | 'accepted' | 'declined';
+        }>;
         status: string;
       } = {
         courseId: data.courseId,
         courseName: data.courseName,
         date: data.date,
         participants: data.participants,
+        invitedFriendIds: data.invitedFriendIds,
+        invitedParticipants: data.invitedParticipants,
         status: 'pending'
       };
 
@@ -85,6 +116,7 @@ export default function TeeTimesPage() {
         description: "Your tee time has been scheduled.",
       });
       queryClient.invalidateQueries({ queryKey: ['/api/tee-times'] });
+      queryClient.invalidateQueries({ queryKey: ['/api/tee-times/invitations'] });
 
       // Send push notifications to invited friends
       if (originalData.invitedFriendIds && originalData.invitedFriendIds.length > 0) {
@@ -134,6 +166,40 @@ export default function TeeTimesPage() {
       });
     }
   });
+
+  const respondToInvitationMutation = useMutation({
+    mutationFn: async ({
+      teeTimeId,
+      action,
+    }: {
+      teeTimeId: number;
+      action: 'accepted' | 'declined';
+    }) => {
+      const res = await apiRequest('POST', `/api/tee-times/${teeTimeId}/invitations/respond`, {
+        action,
+      });
+      return res.json();
+    },
+    onSuccess: (_data, variables) => {
+      const message =
+        variables.action === 'accepted'
+          ? 'Tee time moved to Upcoming.'
+          : 'Invitation declined.';
+      toast({
+        title: variables.action === 'accepted' ? 'Invitation accepted' : 'Invitation declined',
+        description: message,
+      });
+      queryClient.invalidateQueries({ queryKey: ['/api/tee-times'] });
+      queryClient.invalidateQueries({ queryKey: ['/api/tee-times/invitations'] });
+    },
+    onError: (error: Error) => {
+      toast({
+        title: 'Could not update invitation',
+        description: error.message,
+        variant: 'destructive',
+      });
+    },
+  });
   
   // Handle tee time creation
   const handleCreateTeeTime = () => {
@@ -162,9 +228,19 @@ export default function TeeTimesPage() {
       return;
     }
 
-    // Convert selected friend IDs to numbers and include the current user
-    const friendIds = selectedFriends.map(id => parseInt(id, 10)).filter(id => !isNaN(id));
-    const participantIds = user?.id ? [user.id, ...friendIds] : friendIds;
+    // Keep invitees out of participants until they explicitly accept.
+    const participantIds = user?.id ? [user.id] : [];
+    const invitedParticipants = selectedFriends
+      .map((friendId) => friends.find((friend) => friend.id === friendId))
+      .filter((friend): friend is (typeof friends)[number] => !!friend)
+      .map((friend) => ({
+        id: friend.id,
+        name: friend.fullName || friend.name,
+        photo: friend.profilePicture || friend.photos?.[0],
+        handicap: friend.handicap,
+        skillLevel: friend.skillLevel,
+        status: 'pending' as const,
+      }));
 
     // Build mutation data - only include courseId if it's a valid number
     // If no courseId, send courseName so the server can create a custom course
@@ -174,11 +250,20 @@ export default function TeeTimesPage() {
       date: string;
       participants: number[];
       invitedFriendIds?: string[];
+      invitedParticipants?: Array<{
+        id: string;
+        name: string;
+        photo?: string;
+        handicap?: number;
+        skillLevel?: string;
+        status?: 'pending' | 'accepted' | 'declined';
+      }>;
       note?: string;
     } = {
       date: teeDate,
       participants: participantIds,
       invitedFriendIds: selectedFriends.length > 0 ? selectedFriends : undefined,
+      invitedParticipants: invitedParticipants.length > 0 ? invitedParticipants : undefined,
       note: teeTimeNote.trim() ? teeTimeNote.trim() : undefined,
     };
 
@@ -256,7 +341,7 @@ export default function TeeTimesPage() {
     <div className="min-h-screen bg-gray-50">
       <AppHeader title="Tee Times" onNotificationsClick={handleNotificationsClick} />
       
-      <div className="pt-16 pb-20">
+      <div className="pt-20 pb-20">
         <div className="p-4">
           <h2 className="text-2xl font-montserrat font-bold text-primary mb-4">Tee Times</h2>
           
@@ -366,9 +451,25 @@ export default function TeeTimesPage() {
           
           {/* Book a New Tee Time */}
           <div className="mb-6">
-            <h3 className="font-montserrat font-bold mb-3">Book a New Tee Time</h3>
-            
-            <Card>
+            <div className="flex gap-2 mb-3">
+              <Button
+                type="button"
+                variant={activeSection === 'book' ? 'default' : 'outline'}
+                onClick={() => setActiveSection('book')}
+              >
+                Book a New Tee Time
+              </Button>
+              <Button
+                type="button"
+                variant={activeSection === 'invitations' ? 'default' : 'outline'}
+                onClick={() => setActiveSection('invitations')}
+              >
+                Invitations
+              </Button>
+            </div>
+
+            {activeSection === 'book' ? (
+              <Card>
               <CardContent className="pt-6">
                 <div className="mb-4">
                   <label className="block text-gray-700 text-sm font-medium mb-2">Course Name</label>
@@ -573,6 +674,84 @@ export default function TeeTimesPage() {
                 </Button>
               </CardContent>
             </Card>
+            ) : (
+              <Card>
+                <CardContent className="pt-6">
+                  <h3 className="font-montserrat font-bold mb-3">Invitations</h3>
+                  {invitationsLoading ? (
+                    <div className="py-8 text-center">
+                      <div className="animate-spin w-8 h-8 border-4 border-primary border-t-transparent rounded-full mx-auto mb-4"></div>
+                      <p className="text-gray-500">Loading invitations...</p>
+                    </div>
+                  ) : invitationTeeTimes.length === 0 ? (
+                    <div className="text-center py-8">
+                      <div className="w-16 h-16 rounded-full bg-gray-100 flex items-center justify-center mx-auto mb-3">
+                        <Calendar className="h-8 w-8 text-gray-400" />
+                      </div>
+                      <h4 className="font-medium text-gray-700 mb-1">No Pending Invitations</h4>
+                      <p className="text-sm text-gray-500">Invitations from messages and tee time booking will show up here.</p>
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      {invitationTeeTimes.map((teeTime) => (
+                        <div key={teeTime.id} className="bg-gray-100 rounded-lg p-3">
+                          <div className="flex justify-between items-start mb-2">
+                            <div>
+                              <h4 className="font-medium">{teeTime.course?.name}</h4>
+                              <p className="text-sm text-gray-500">
+                                {new Date(teeTime.date).toLocaleDateString('en-US', {
+                                  weekday: 'long',
+                                  month: 'short',
+                                  day: 'numeric',
+                                })}{' '}
+                                •{' '}
+                                {new Date(teeTime.date).toLocaleTimeString('en-US', {
+                                  hour: 'numeric',
+                                  minute: '2-digit',
+                                  hour12: true,
+                                })}
+                              </p>
+                            </div>
+                            <span className="bg-blue-100 text-blue-700 text-xs px-2 py-1 rounded-full">
+                              Pending
+                            </span>
+                          </div>
+                          <div className="flex gap-2 mt-3">
+                            <Button
+                              size="sm"
+                              className="bg-emerald-600 hover:bg-emerald-700 text-white"
+                              disabled={respondToInvitationMutation.isPending}
+                              onClick={() =>
+                                respondToInvitationMutation.mutate({
+                                  teeTimeId: teeTime.id,
+                                  action: 'accepted',
+                                })
+                              }
+                            >
+                              Accept
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="text-red-600 border-red-200 hover:bg-red-50"
+                              disabled={respondToInvitationMutation.isPending}
+                              onClick={() =>
+                                respondToInvitationMutation.mutate({
+                                  teeTimeId: teeTime.id,
+                                  action: 'declined',
+                                })
+                              }
+                            >
+                              Decline
+                            </Button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
+            )}
           </div>
         </div>
       </div>

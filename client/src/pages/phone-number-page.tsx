@@ -15,8 +15,7 @@ import {
 } from "@/components/ui/form";
 import { Input } from "@/components/ui/input";
 import { useAuth } from "@/hooks/use-auth";
-import { useMutation } from "@tanstack/react-query";
-import { apiRequest, queryClient } from "@/lib/queryClient";
+import { queryClient } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import birdieLogoUrl from "@/assets/birdie-logo.svg";
 
@@ -27,6 +26,10 @@ const phoneSchema = z.object({
     .min(10, "Phone number must be at least 10 digits")
     .max(15, "Phone number cannot exceed 15 digits")
     .regex(/^[\d\s\-\+\(\)]+$/, "Please enter a valid phone number"),
+  code: z
+    .string()
+    .optional()
+    .refine((value) => !value || value.length === 6, "Enter the 6-digit code"),
 });
 
 type PhoneFormValues = z.infer<typeof phoneSchema>;
@@ -58,51 +61,75 @@ function cleanPhoneNumber(value: string): string {
 }
 
 export default function PhoneNumberPage() {
-  const { user } = useAuth();
+  const { user, sendPhoneCodeMutation, verifyPhoneCodeMutation } = useAuth();
   const { toast } = useToast();
   const [, navigate] = useLocation();
+  const [codeSent, setCodeSent] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [devCodeHint, setDevCodeHint] = useState<string | null>(null);
 
   const form = useForm<PhoneFormValues>({
     resolver: zodResolver(phoneSchema),
     defaultValues: {
       phoneNumber: user?.phoneNumber || "",
+      code: "",
     },
   });
 
-  const updatePhoneMutation = useMutation({
-    mutationFn: async (data: { phoneNumber: string }) => {
-      const res = await apiRequest("PUT", "/api/user", data);
-      return res.json();
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["/api/user"] });
-    },
-  });
-
-  const handleSubmit = async (values: PhoneFormValues) => {
+  const handleSendCode = async (values: PhoneFormValues) => {
     setIsSubmitting(true);
     try {
       const cleanedPhone = cleanPhoneNumber(values.phoneNumber);
-      await updatePhoneMutation.mutateAsync({ phoneNumber: cleanedPhone });
-      
+      const result = await sendPhoneCodeMutation.mutateAsync({ phoneNumber: cleanedPhone });
+      setDevCodeHint(result.devCode ?? null);
+      setCodeSent(true);
       toast({
-        title: "Phone number saved!",
-        description: "Let's continue setting up your profile.",
+        title: "Verification code sent",
+        description: "Check your SMS and enter the 6-digit code.",
       });
-      
-      // Navigate to the onboarding page
-      navigate("/onboarding");
     } catch (error: any) {
-      console.error("Phone number save error:", error);
+      console.error("Phone code send error:", error);
       toast({
         title: "Error",
-        description: error.message || "Failed to save phone number. Please try again.",
+        description: error.message || "Failed to send code. Please try again.",
         variant: "destructive",
       });
     } finally {
       setIsSubmitting(false);
     }
+  };
+
+  const handleVerifyCode = async (values: PhoneFormValues) => {
+    setIsSubmitting(true);
+    try {
+      const cleanedPhone = cleanPhoneNumber(values.phoneNumber);
+      await verifyPhoneCodeMutation.mutateAsync({
+        phoneNumber: cleanedPhone,
+        code: values.code || "",
+      });
+      queryClient.invalidateQueries({ queryKey: ["/api/user"] });
+      toast({
+        title: "Phone verified",
+        description: "You can now continue with onboarding.",
+      });
+      navigate("/onboarding");
+    } catch (error: any) {
+      toast({
+        title: "Verification failed",
+        description: error.message || "Invalid or expired code.",
+        variant: "destructive",
+      });
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const onSubmit = async (values: PhoneFormValues) => {
+    if (codeSent) {
+      await handleVerifyCode(values);
+      return;
+    }
+    await handleSendCode(values);
   };
 
   return (
@@ -143,7 +170,7 @@ export default function PhoneNumberPage() {
 
         <div className="mt-10 sm:mx-auto sm:w-full sm:max-w-sm">
           <Form {...form}>
-            <form onSubmit={form.handleSubmit(handleSubmit)} className="space-y-6">
+            <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-6">
               <FormField
                 control={form.control}
                 name="phoneNumber"
@@ -181,19 +208,49 @@ export default function PhoneNumberPage() {
                       </div>
                     </FormControl>
                     <FormDescription>
-                      Enter your mobile phone number. We'll send you a verification code in the future.
+                      Enter your mobile phone number. We send a verification code before account access.
                     </FormDescription>
                     <FormMessage />
                   </FormItem>
                 )}
               />
 
+              {codeSent && (
+                <>
+                  <FormField
+                    control={form.control}
+                    name="code"
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>Verification Code</FormLabel>
+                        <FormControl>
+                          <Input
+                            type="text"
+                            placeholder="123456"
+                            maxLength={6}
+                            autoComplete="one-time-code"
+                            {...field}
+                          />
+                        </FormControl>
+                        <FormDescription>Enter the 6-digit code from SMS.</FormDescription>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+                  {devCodeHint && (
+                    <p className="text-xs text-muted-foreground">
+                      Dev mode test code: <span className="font-semibold">{devCodeHint}</span>
+                    </p>
+                  )}
+                </>
+              )}
+
               <Button
                 type="submit"
                 className="w-full py-6 bg-primary text-white rounded-full font-medium shadow-md hover:bg-opacity-90 transition"
                 disabled={isSubmitting}
               >
-                {isSubmitting ? "Saving..." : "Continue"}
+                {isSubmitting ? "Working..." : codeSent ? "Verify and continue" : "Send verification code"}
               </Button>
             </form>
           </Form>

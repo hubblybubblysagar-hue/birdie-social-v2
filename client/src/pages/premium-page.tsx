@@ -5,36 +5,36 @@ import { NotificationSettingsSheet } from '@/components/ui/notification-settings
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { useToast } from '@/hooks/use-toast';
-import { Crown, Zap, Eye, Ticket, Calendar } from 'lucide-react';
-
-const BIRDIE_PREMIUM_KEY = 'birdie-premium-enabled';
+import { usePremium } from '@/hooks/use-premium';
+import { Crown, Zap, Eye, Infinity, SlidersHorizontal } from 'lucide-react';
 
 export default function PremiumPage() {
   const { toast } = useToast();
   const [selectedPlan, setSelectedPlan] = useState<'annual' | 'monthly'>('annual');
   const [showNotificationSettings, setShowNotificationSettings] = useState(false);
-  const [isPremium, setIsPremium] = useState(() => {
-    try {
-      return localStorage.getItem(BIRDIE_PREMIUM_KEY) === 'true';
-    } catch {
-      return false;
-    }
-  });
+  const { isPremium, premium, activatePremiumMutation } = usePremium();
   
-  const handleGetPremium = () => {
-    try {
-      localStorage.setItem(BIRDIE_PREMIUM_KEY, 'true');
-      setIsPremium(true);
-    } catch {
-      // Keep UX working even if storage fails in private browsing.
+  const handleGetPremium = async () => {
+    if (isPremium) {
+      toast({
+        title: "Premium subscription",
+        description: "Your Premium access is already active.",
+      });
+      return;
     }
 
-    toast({
-      title: "Premium subscription",
-      description: isPremium
-        ? "Your Premium access is already active."
-        : "Premium is now active on this device.",
-    });
+    try {
+      await activatePremiumMutation.mutateAsync(selectedPlan);
+      toast({
+        title: "Premium activated",
+        description: "Your Premium access is now active on your account.",
+      });
+    } catch {
+      toast({
+        title: "Activation failed",
+        description: "We couldn't activate Premium right now. Please try again.",
+      });
+    }
   };
 
   const handleNotificationsClick = () => {
@@ -45,7 +45,7 @@ export default function PremiumPage() {
     <div className="min-h-screen bg-gray-50">
       <AppHeader title="Premium Membership" onNotificationsClick={handleNotificationsClick} />
       
-      <div className="pt-16 pb-20">
+      <div className="pt-20 pb-20">
         {/* Premium Header */}
         <div className="h-48 bg-gradient-to-r from-yellow-500 to-yellow-400 flex flex-col items-center justify-center text-white px-4">
           <div className="text-center">
@@ -65,6 +65,16 @@ export default function PremiumPage() {
               </div>
               
               <div className="space-y-4">
+                <div className="flex items-start">
+                  <div className="mr-3 bg-yellow-500 text-white rounded-full w-8 h-8 flex items-center justify-center">
+                    <Infinity className="h-4 w-4" />
+                  </div>
+                  <div>
+                    <h4 className="font-medium mb-1">Unlimited Swipes</h4>
+                    <p className="text-sm text-gray-500">Free members get 10 swipes per day. Premium members swipe without limits.</p>
+                  </div>
+                </div>
+
                 <div className="flex items-start">
                   <div className="mr-3 bg-yellow-500 text-white rounded-full w-8 h-8 flex items-center justify-center">
                     <Zap className="h-4 w-4" />
@@ -87,21 +97,11 @@ export default function PremiumPage() {
                 
                 <div className="flex items-start">
                   <div className="mr-3 bg-yellow-500 text-white rounded-full w-8 h-8 flex items-center justify-center">
-                    <Ticket className="h-4 w-4" />
+                    <SlidersHorizontal className="h-4 w-4" />
                   </div>
                   <div>
-                    <h4 className="font-medium mb-1">Exclusive Discounts</h4>
-                    <p className="text-sm text-gray-500">Access flash deals and special rates at partner courses</p>
-                  </div>
-                </div>
-                
-                <div className="flex items-start">
-                  <div className="mr-3 bg-yellow-500 text-white rounded-full w-8 h-8 flex items-center justify-center">
-                    <Calendar className="h-4 w-4" />
-                  </div>
-                  <div>
-                    <h4 className="font-medium mb-1">Priority Tee Times</h4>
-                    <p className="text-sm text-gray-500">Get early access to book popular tee times before they fill up</p>
+                    <h4 className="font-medium mb-1">Advanced Filters</h4>
+                    <p className="text-sm text-gray-500">Filter matches by city, skill, gender, and occupation to find the right fit faster</p>
                   </div>
                 </div>
               </div>
@@ -168,10 +168,17 @@ export default function PremiumPage() {
           
           <Button
             onClick={handleGetPremium}
+            disabled={activatePremiumMutation.isPending}
             className="w-full py-3 bg-yellow-500 text-white rounded-full font-medium shadow-md hover:bg-yellow-600 transition mb-4"
           >
-            {isPremium ? 'Premium Active' : 'Get Premium'}
+            {activatePremiumMutation.isPending ? 'Activating...' : isPremium ? 'Premium Active' : 'Get Premium'}
           </Button>
+
+          {isPremium && premium?.premiumExpiresAt && (
+            <p className="text-xs text-center text-gray-500 mb-2">
+              Active until {new Date(premium.premiumExpiresAt).toLocaleDateString()}
+            </p>
+          )}
           
           <p className="text-xs text-center text-gray-500">
             By continuing, you agree to our Terms of Service and authorize recurring charges to your payment method until canceled.

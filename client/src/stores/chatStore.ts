@@ -104,7 +104,7 @@ export function useChatStore(userId: string) {
 
   const proposeTeeTimeForChat = async (
     matchId: string,
-    data: { courseId?: number; courseName: string; date: string; note?: string }
+    data: { courseId?: number; courseName: string; date: string; note?: string; serverTeeTimeId?: number }
   ): Promise<Message> => {
     const message = await proposeTeeTime(matchId, currentUserId, data);
 
@@ -399,7 +399,7 @@ export function useChatStore(userId: string) {
     isFriend,
     simulateIncomingTeeTime: async (
       matchId: string,
-      data?: { courseId?: number; courseName?: string; date?: string; note?: string }
+      data?: { courseId?: number; courseName?: string; date?: string; note?: string; serverTeeTimeId?: number }
     ) => {
       const match = matches.find((m) => m.id === matchId);
       if (!match) return;
@@ -409,6 +409,7 @@ export function useChatStore(userId: string) {
         courseName: data?.courseName || 'Pebble Beach Golf Links',
         date: data?.date || new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString(),
         note: data?.note || 'Want to play this weekend?',
+        serverTeeTimeId: data?.serverTeeTimeId,
       };
 
       // Add message to mock storage - loadMatches() will sync to React state

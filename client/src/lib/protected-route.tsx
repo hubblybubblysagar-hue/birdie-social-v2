@@ -29,6 +29,23 @@ export function ProtectedRoute({
     );
   }
 
+  const isPhoneVerified = Boolean(user.phoneVerifiedAt) || user.phoneVerificationRequired === false;
+  if (!isPhoneVerified && path !== "/phone-number") {
+    return (
+      <Route path={path}>
+        <Redirect to="/phone-number" />
+      </Route>
+    );
+  }
+
+  if (isPhoneVerified && path === "/phone-number") {
+    return (
+      <Route path={path}>
+        <Redirect to="/" />
+      </Route>
+    );
+  }
+
   return (
     <Route path={path}>
       <Component />

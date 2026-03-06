@@ -1,8 +1,9 @@
-import { useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { motion, useMotionValue, useTransform, PanInfo } from 'framer-motion';
-import { Info, Star } from 'lucide-react';
+import { Info, Star, Volume2, VolumeX } from 'lucide-react';
 import { UserWithProfile } from '@/types';
 import { Badge } from './badge';
+import { mergeLegacyMedia } from '@shared/profile-media';
 
 interface ProfileCardProps {
   profile: UserWithProfile;
@@ -15,6 +16,8 @@ interface ProfileCardProps {
 export function ProfileCard({ profile, onSwipe, onInfoClick, isActive, zIndex = 10 }: ProfileCardProps) {
   const [exitDirection, setExitDirection] = useState<'left' | 'right' | null>(null);
   const [currentPhotoIndex, setCurrentPhotoIndex] = useState(0);
+  const [isVideoMuted, setIsVideoMuted] = useState(true);
+  const videoRefs = useRef<Record<number, HTMLVideoElement | null>>({});
   
   const x = useMotionValue(0);
   const rotate = useTransform(x, [-150, 0, 150], [-12, 0, 12]);
@@ -24,14 +27,36 @@ export function ProfileCard({ profile, onSwipe, onInfoClick, isActive, zIndex = 
   const likeOpacity = useTransform(x, [0, 80, 150], [0, 0, 1]);
   const nopeOpacity = useTransform(x, [-150, -80, 0], [1, 0, 0]);
 
-  // Get profile photos array, fallback to single profilePicture or default
-  const profilePhotos = profile.profilePhotos && profile.profilePhotos.length > 0
-    ? profile.profilePhotos
-    : profile.profilePicture
-      ? [profile.profilePicture]
-      : [`https://ui-avatars.com/api/?name=${profile.fullName}&background=random`];
+  const profileMedia = useMemo(() => {
+    const resolved = mergeLegacyMedia(profile.profileMedia, profile.profilePhotos, profile.profilePicture);
+    if (resolved.length > 0) return resolved;
+    return [{
+      url: `https://ui-avatars.com/api/?name=${profile.fullName}&background=random`,
+      type: 'image' as const,
+      order: 0,
+    }];
+  }, [profile.fullName, profile.profileMedia, profile.profilePhotos, profile.profilePicture]);
+  const totalPhotos = profileMedia.length;
+  const activeMedia = profileMedia[currentPhotoIndex];
 
-  const totalPhotos = profilePhotos.length;
+  useEffect(() => {
+    setIsVideoMuted(true);
+  }, [currentPhotoIndex]);
+
+  useEffect(() => {
+    profileMedia.forEach((item, index) => {
+      if (item.type !== 'video') return;
+      const video = videoRefs.current[index];
+      if (!video) return;
+
+      const shouldPlay = isActive && index === currentPhotoIndex;
+      if (shouldPlay) {
+        void video.play().catch(() => undefined);
+      } else {
+        video.pause();
+      }
+    });
+  }, [currentPhotoIndex, isActive, profileMedia]);
 
   const handleDragEnd = (event: MouseEvent | TouchEvent | PointerEvent, info: PanInfo) => {
     const threshold = 120;
@@ -87,6 +112,11 @@ export function ProfileCard({ profile, onSwipe, onInfoClick, isActive, zIndex = 
     const rect = card.getBoundingClientRect();
     const clickX = e.clientX - rect.left;
     const cardWidth = rect.width;
+
+    if (activeMedia?.type === 'video' && clickX >= cardWidth * 0.4 && clickX <= cardWidth * 0.6) {
+      setIsVideoMuted((prev) => !prev);
+      return;
+    }
 
     // Tap left side (left 40%) to go to previous photo
     if (clickX < cardWidth * 0.4 && currentPhotoIndex > 0) {
@@ -146,7 +176,7 @@ export function ProfileCard({ profile, onSwipe, onInfoClick, isActive, zIndex = 
       >
         {/* Profile Images with enhanced transitions */}
         <div className="relative w-full h-full group">
-          {profilePhotos.map((photo, index) => (
+          {profileMedia.map((item, index) => (
             <motion.div
               key={index}
               className="absolute inset-0 w-full h-full"
@@ -157,12 +187,28 @@ export function ProfileCard({ profile, onSwipe, onInfoClick, isActive, zIndex = 
               }}
               transition={{ duration: 0.4, ease: "easeInOut" }}
             >
-              <img
-                src={photo}
-                alt={`${profile.fullName}'s photo ${index + 1}`}
-                className="w-full h-full object-cover select-none"
-                draggable={false}
-              />
+              {item.type === 'video' ? (
+                <video
+                  ref={(element) => {
+                    videoRefs.current[index] = element;
+                  }}
+                  src={item.url}
+                  poster={item.posterUrl ?? undefined}
+                  className="w-full h-full object-cover select-none"
+                  playsInline
+                  loop
+                  muted={isVideoMuted}
+                  autoPlay={isActive && index === currentPhotoIndex}
+                  preload="metadata"
+                />
+              ) : (
+                <img
+                  src={item.url}
+                  alt={`${profile.fullName}'s photo ${index + 1}`}
+                  className="w-full h-full object-cover select-none"
+                  draggable={false}
+                />
+              )}
             </motion.div>
           ))}
 
@@ -190,7 +236,7 @@ export function ProfileCard({ profile, onSwipe, onInfoClick, isActive, zIndex = 
         {/* Enhanced Photo Indicators */}
         {totalPhotos > 1 && (
           <div className="absolute top-3 left-0 right-0 flex justify-center gap-1 px-4 z-20">
-            {profilePhotos.map((_, index) => (
+            {profileMedia.map((_, index) => (
               <div
                 key={index}
                 style={{
@@ -210,6 +256,20 @@ export function ProfileCard({ profile, onSwipe, onInfoClick, isActive, zIndex = 
               />
             ))}
           </div>
+        )}
+
+        {activeMedia?.type === 'video' && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setIsVideoMuted((prev) => !prev);
+            }}
+            className="absolute top-4 left-4 h-10 w-10 rounded-full bg-black/35 backdrop-blur-md flex items-center justify-center text-white hover:bg-black/50 transition-colors z-20"
+            aria-label={isVideoMuted ? "Unmute video" : "Mute video"}
+          >
+            {isVideoMuted ? <VolumeX className="h-5 w-5" /> : <Volume2 className="h-5 w-5" />}
+          </button>
         )}
         
         {/* Gradient Overlay - taller for better readability */}
@@ -231,7 +291,7 @@ export function ProfileCard({ profile, onSwipe, onInfoClick, isActive, zIndex = 
         </button>
         
         {/* Pro Badge - only for low handicap players */}
-        {profile.handicap !== undefined && profile.handicap <= 10 && (
+        {profile.handicap != null && profile.handicap <= 10 && activeMedia?.type !== 'video' && (
           <div className="absolute top-4 left-4 bg-white/90 backdrop-blur-sm rounded-full px-3 py-1.5 text-sm font-semibold text-primary shadow-lg flex items-center gap-1">
             <Star className="h-4 w-4 text-yellow-500 fill-yellow-500" />
             Pro
@@ -276,7 +336,7 @@ export function ProfileCard({ profile, onSwipe, onInfoClick, isActive, zIndex = 
                 {profile.skillLevel}
               </Badge>
             )}
-            {profile.handicap !== undefined && (
+            {profile.handicap != null && (
               <Badge 
                 variant="secondary" 
                 className="bg-white/20 backdrop-blur-md text-white text-xs px-2.5 py-1 rounded-full border-0 hover:bg-white/30 transition-colors"

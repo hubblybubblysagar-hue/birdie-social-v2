@@ -29,6 +29,7 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { apiRequest, queryClient, getQueryFn } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import type { Profile } from "@shared/schema";
+import { mergeLegacyMedia, type ProfileMediaItem } from "@shared/profile-media";
 
 // Form schema for profile setup
 const profileSchema = z.object({
@@ -54,13 +55,13 @@ const profileSchema = z.object({
   profilePicture: z.string().optional(),
 });
 
-type ProfileFormValues = z.infer<typeof profileSchema>;
+type ProfileFormValues = z.input<typeof profileSchema>;
 
 export default function OnboardingPage() {
   const { user } = useAuth();
   const { toast } = useToast();
   const [, navigate] = useLocation();
-  const [profilePhotos, setProfilePhotos] = useState<string[]>([]);
+  const [profileMedia, setProfileMedia] = useState<ProfileMediaItem[]>([]);
   const [selectedDays, setSelectedDays] = useState<string[]>([]);
   const [selectedCourses, setSelectedCourses] = useState<string[]>([]);
   const [courseInput, setCourseInput] = useState<string>("");
@@ -170,12 +171,8 @@ export default function OnboardingPage() {
         profilePicture: user.profilePicture || "",
       });
 
-      // Populate profile photos from user data
-      if (user.profilePhotos && Array.isArray(user.profilePhotos) && user.profilePhotos.length > 0) {
-        setProfilePhotos(user.profilePhotos);
-      } else if (user.profilePicture) {
-        setProfilePhotos([user.profilePicture]);
-      }
+      // Populate profile media from structured field or legacy fields
+      setProfileMedia(mergeLegacyMedia(user.profileMedia, user.profilePhotos, user.profilePicture));
 
       // Populate availability and preferred courses from profile data
       if (existingProfile) {
@@ -221,9 +218,9 @@ export default function OnboardingPage() {
       // First update basic user data (excluding photos)
       const basicUserData = {
         fullName: values.fullName,
-        age: values.age,
+        age: Number(values.age),
         skillLevel: values.skillLevel,
-        handicap: values.handicap,
+        handicap: values.handicap ? Number(values.handicap) : undefined,
         occupation: values.occupation,
         gender: values.gender,
         location: values.location,
@@ -235,8 +232,7 @@ export default function OnboardingPage() {
 
       // Then update photos separately (include even if empty to allow clearing photos)
       const photoUserData = {
-        profilePicture: profilePhotos.length > 0 ? profilePhotos[0] : "",
-        profilePhotos: profilePhotos,
+        profileMedia,
       };
       await updateUserMutation.mutateAsync(photoUserData);
 
@@ -323,7 +319,7 @@ export default function OnboardingPage() {
     setLocationError("");
 
     // Check if we're running in a WebView (mobile app)
-    const isWebView = window.ReactNativeWebView !== undefined;
+    const isWebView = typeof window !== "undefined" && !!window.ReactNativeWebView?.postMessage;
 
     if (isWebView) {
       // Use WebView messaging to request location from native app
@@ -335,7 +331,7 @@ export default function OnboardingPage() {
         clearTimeout(locationTimeoutRef.current);
       }
 
-      window.ReactNativeWebView.postMessage(JSON.stringify({
+      window.ReactNativeWebView?.postMessage(JSON.stringify({
         type: 'GET_LOCATION',
         requestId
       }));
@@ -439,7 +435,7 @@ export default function OnboardingPage() {
   };
 
   return (
-    <div className="min-h-screen pb-20 pt-16 bg-gray-50">
+    <div className="min-h-screen pb-20 pt-20 bg-gray-50">
       <AppHeader title={isEditMode ? "Edit Profile" : "Create Your Profile"} showNotifications={false} />
 
       <div className="px-5 py-4">
@@ -461,8 +457,8 @@ export default function OnboardingPage() {
             className="space-y-6"
           >
             <MultiPhotoUpload 
-              initialImages={profilePhotos}
-              onImagesChange={setProfilePhotos}
+              initialMedia={profileMedia}
+              onMediaChange={setProfileMedia}
               maxPhotos={6}
             />
 

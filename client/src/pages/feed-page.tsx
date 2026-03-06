@@ -8,7 +8,7 @@ import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { apiRequest, queryClient } from '@/lib/queryClient';
-import { PostWithUserAndCourse, CommentWithUser } from '@/client/src/types';
+import { PostWithUserAndCourse, CommentWithUser } from '@/types';
 import { Course, User } from '@shared/schema';
 import { useAuth } from '@/hooks/use-auth';
 import { Plus, Heart, MessageSquare, Share2, Camera, Calendar, ClipboardList, UserPlus, X, Check, Tag, Send, ChevronLeft, ChevronRight, MapPin, MoreHorizontal, Trash2, Edit2 } from 'lucide-react';
@@ -16,10 +16,7 @@ import { useToast } from '@/hooks/use-toast';
 import { useChatStore } from '@/stores/chatStore';
 import { getMockProfiles } from '@/mocks/chat.mock';
 
-// Extended post type to include imageUrls
-interface ExtendedPost extends PostWithUserAndCourse {
-  imageUrls?: string[];
-}
+type ExtendedPost = PostWithUserAndCourse;
 
 // Photo carousel component
 function PhotoCarousel({ images }: { images: string[] }) {
@@ -602,7 +599,7 @@ export default function FeedPage() {
     <div className="min-h-screen bg-gray-50">
       <AppHeader title="Feed" onNotificationsClick={handleNotificationsClick} />
       
-      <div className="pt-16 pb-20">
+      <div className="pt-20 pb-20">
         <div className="p-4">
           <div className="flex justify-between items-center mb-4">
             <h2 className="text-2xl font-montserrat font-bold text-primary">Feed</h2>
@@ -650,7 +647,7 @@ export default function FeedPage() {
                                 <p className="font-medium text-sm">{post.user?.fullName} tagged you</p>
                                 <p className="text-xs text-gray-500 truncate">{post.content}</p>
                                 <p className="text-xs text-gray-400 mt-1">
-                                  {new Date(post.createdAt).toLocaleDateString()}
+                                  {new Date(post.createdAt ?? Date.now()).toLocaleDateString()}
                                 </p>
                               </div>
                               {getPostImages(post).length > 0 && (
@@ -714,7 +711,7 @@ export default function FeedPage() {
                       <div className="flex-1">
                         <h4 className="font-medium">{post.user?.fullName}</h4>
                         <p className="text-xs text-gray-500">
-                          {new Date(post.createdAt).toLocaleDateString('en-US', { 
+                          {new Date(post.createdAt ?? Date.now()).toLocaleDateString('en-US', { 
                             year: 'numeric', 
                             month: 'short', 
                             day: 'numeric' 
@@ -1289,7 +1286,7 @@ export default function FeedPage() {
                   
                   {/* Date */}
                   <p className="text-xs text-gray-400 uppercase">
-                    {new Date(selectedPost.createdAt).toLocaleDateString('en-US', { 
+                    {new Date(selectedPost.createdAt ?? Date.now()).toLocaleDateString('en-US', { 
                       year: 'numeric', 
                       month: 'long', 
                       day: 'numeric' 
@@ -1320,7 +1317,7 @@ export default function FeedPage() {
                               <span className="text-gray-700">{comment.content}</span>
                             </p>
                             <p className="text-xs text-gray-400 mt-1">
-                              {new Date(comment.createdAt).toLocaleDateString()}
+                              {new Date(comment.createdAt ?? Date.now()).toLocaleDateString()}
                             </p>
                           </div>
                         </div>

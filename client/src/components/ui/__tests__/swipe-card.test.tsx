@@ -19,6 +19,7 @@ const mockProfile: UserWithProfile = {
   age: 28,
   profilePicture: 'https://example.com/photo.jpg',
   profilePhotos: ['https://example.com/photo.jpg'],
+  profileMedia: null,
   bio: 'Weekend golfer who loves the outdoors.',
   handicap: 15,
   skillLevel: 'Intermediate',

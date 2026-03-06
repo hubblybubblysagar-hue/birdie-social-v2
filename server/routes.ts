@@ -2,12 +2,65 @@ import type { Express } from "express";
 import { createServer, type Server } from "http";
 import { storage } from "./storage";
 import { setupAuth } from "./auth";
-import { insertProfileSchema, insertSwipeSchema, insertMatchSchema, insertMessageSchema, insertTeeTimeMessageSchema, insertTeeTimeSchema, insertPostSchema, insertNotificationSchema, insertCourseSchema, insertCommentSchema, insertLikeSchema } from "@shared/schema";
+import { sendPushToUsers } from "./push";
+import { insertProfileSchema, insertSwipeSchema, insertMatchSchema, insertMessageSchema, insertTeeTimeMessageSchema, insertTeeTimeSchema, insertPostSchema, insertNotificationSchema, insertCourseSchema, insertCommentSchema, insertLikeSchema, webhookEvents, iapReceipts, subscriptions, subscriptionEvents } from "@shared/schema";
+import { deriveLegacyProfileFields, mergeLegacyMedia, validateProfileMedia } from "@shared/profile-media";
 import { z } from "zod";
+import { db } from "./db";
+import { and, desc, eq } from "drizzle-orm";
+const premiumPlanSchema = z.object({
+  plan: z.enum(["monthly", "annual"]),
+});
+const iapReceiptSchema = z.object({
+  platform: z.enum(["ios", "android"]),
+  receiptToken: z.string().min(1),
+  productId: z.string().min(1),
+  expiresAt: z.string().datetime().optional(),
+});
+function toSafeUser<T extends Record<string, any> | undefined | null>(user: T): T extends null | undefined ? null : Omit<NonNullable<T>, "password"> {
+  if (!user) return null as any;
+  const { password, ...safeUser } = user;
+  return safeUser as any;
+}
+
+function getWebhookSecret(provider: "apple" | "google"): string {
+  return provider === "apple"
+    ? (process.env.APPLE_WEBHOOK_SECRET ?? "")
+    : (process.env.GOOGLE_WEBHOOK_SECRET ?? "");
+}
+
+function isWebhookAuthorized(req: any, provider: "apple" | "google"): boolean {
+  const configured = getWebhookSecret(provider);
+  if (!configured) return process.env.NODE_ENV !== "production";
+  const presented = req.headers["x-webhook-secret"];
+  return typeof presented === "string" && presented === configured;
+}
 
 export async function registerRoutes(app: Express): Promise<Server> {
   // set up authentication routes
   setupAuth(app);
+
+  const phoneVerificationExemptPaths = new Set([
+    "/api/auth/phone/send",
+    "/api/auth/phone/verify",
+    "/api/auth/session",
+    "/api/check-auth",
+    "/api/user",
+    "/api/auth/logout",
+  ]);
+
+  app.use((req, res, next) => {
+    if (!req.user) return next();
+    if (phoneVerificationExemptPaths.has(req.path)) return next();
+
+    const isVerified = Boolean(req.user.phoneVerifiedAt) || req.user.phoneVerificationRequired === false;
+    if (isVerified) return next();
+
+    return res.status(403).json({
+      message: "Phone verification is required before continuing.",
+      code: "PHONE_VERIFICATION_REQUIRED",
+    });
+  });
 
   // Profile routes
   app.get("/api/profile", async (req, res) => {
@@ -75,7 +128,30 @@ export async function registerRoutes(app: Express): Promise<Server> {
     
     try {
       const userId = req.user!.id;
-      const updatedUser = await storage.updateUser(userId, req.body);
+      const nextUserData: Record<string, unknown> = { ...(req.body ?? {}) };
+
+      const includesProfileMediaPayload =
+        Object.prototype.hasOwnProperty.call(nextUserData, "profileMedia")
+        || Object.prototype.hasOwnProperty.call(nextUserData, "profilePhotos")
+        || Object.prototype.hasOwnProperty.call(nextUserData, "profilePicture");
+
+      if (includesProfileMediaPayload) {
+        const normalizedMedia = mergeLegacyMedia(
+          nextUserData.profileMedia,
+          nextUserData.profilePhotos,
+          nextUserData.profilePicture,
+        );
+        const mediaValidation = validateProfileMedia(normalizedMedia);
+        if (!mediaValidation.ok) {
+          return res.status(400).json({ message: mediaValidation.message });
+        }
+        const legacyFields = deriveLegacyProfileFields(normalizedMedia);
+        nextUserData.profileMedia = normalizedMedia;
+        nextUserData.profilePicture = legacyFields.profilePicture;
+        nextUserData.profilePhotos = legacyFields.profilePhotos;
+      }
+
+      const updatedUser = await storage.updateUser(userId, nextUserData as any);
       
       if (!updatedUser) {
         return res.status(404).json({ message: "User not found" });
@@ -88,6 +164,256 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
       throw error;
     }
+  });
+
+  app.get("/api/premium/status", async (req, res) => {
+    if (!req.isAuthenticated()) return res.sendStatus(401);
+
+    const userId = req.user!.id;
+    const premium = await storage.getPremiumStatus(userId);
+    if (!premium) {
+      return res.status(404).json({ message: "User not found" });
+    }
+
+    const swipeAllowance = await storage.getSwipeAllowance(userId);
+    res.json({
+      ...premium,
+      swipeAllowance,
+    });
+  });
+
+  app.post("/api/premium/activate", async (req, res) => {
+    if (!req.isAuthenticated()) return res.sendStatus(401);
+    if (process.env.NODE_ENV === "production") {
+      return res.status(400).json({ message: "Direct premium activation is disabled in production. Use IAP verification." });
+    }
+
+    try {
+      const { plan } = premiumPlanSchema.parse(req.body);
+      const userId = req.user!.id;
+      const premium = await storage.activatePremium(userId, plan);
+      if (!premium) {
+        return res.status(404).json({ message: "User not found" });
+      }
+
+      const swipeAllowance = await storage.getSwipeAllowance(userId);
+      res.status(201).json({
+        ...premium,
+        swipeAllowance,
+      });
+    } catch (error) {
+      if (error instanceof z.ZodError) {
+        return res.status(400).json({ message: "Invalid premium plan", errors: error.errors });
+      }
+      throw error;
+    }
+  });
+
+  app.post("/api/billing/iap/verify", async (req, res) => {
+    if (!req.user) return res.sendStatus(401);
+    try {
+      if (process.env.NODE_ENV === "production" && process.env.ENABLE_MOCK_IAP_VERIFY !== "true") {
+        return res.status(503).json({
+          message: "IAP direct verify is disabled until store server verification is configured.",
+        });
+      }
+
+      if (!db) {
+        return res.status(503).json({ message: "DATABASE_URL is required for billing verification" });
+      }
+
+      const payload = iapReceiptSchema.parse(req.body);
+      if (payload.platform === "android") {
+        const expectedPackage = process.env.GOOGLE_PLAY_PACKAGE_NAME ?? "";
+        const incomingPackage = String(req.body?.packageName ?? "");
+        if (expectedPackage && incomingPackage && expectedPackage !== incomingPackage) {
+          return res.status(400).json({ message: "Package mismatch for Android receipt" });
+        }
+      }
+
+      const expiresAt = payload.expiresAt ? new Date(payload.expiresAt) : new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
+      const now = new Date();
+      const status = expiresAt.getTime() > now.getTime() ? "active" : "expired";
+
+      await db
+        .insert(iapReceipts)
+        .values({
+          userId: req.user.id,
+          platform: payload.platform,
+          receiptToken: payload.receiptToken,
+          productId: payload.productId,
+          transactionId: req.body?.transactionId ? String(req.body.transactionId) : null,
+          purchaseAt: req.body?.purchaseAt ? new Date(String(req.body.purchaseAt)) : now,
+          expiresAt,
+          status: status === "active" ? "validated" : "expired",
+          rawPayload: req.body ?? {},
+        })
+        .onConflictDoUpdate({
+          target: [iapReceipts.platform, iapReceipts.receiptToken],
+          set: {
+            status: status === "active" ? "validated" : "expired",
+            expiresAt,
+            rawPayload: req.body ?? {},
+          },
+        });
+
+      const originalTransactionId = req.body?.originalTransactionId
+        ? String(req.body.originalTransactionId)
+        : req.body?.transactionId
+          ? String(req.body.transactionId)
+          : null;
+      const [existingSubscription] = await db
+        .select()
+        .from(subscriptions)
+        .where(
+          and(
+            eq(subscriptions.userId, req.user.id),
+            eq(subscriptions.platform, payload.platform),
+            eq(subscriptions.productId, payload.productId),
+          ),
+        )
+        .orderBy(desc(subscriptions.updatedAt))
+        .limit(1);
+
+      let subscriptionId: number;
+      if (existingSubscription) {
+        const [updatedSubscription] = await db
+          .update(subscriptions)
+          .set({
+            status,
+            startsAt: existingSubscription.startsAt ?? now,
+            expiresAt,
+            originalTransactionId: originalTransactionId ?? existingSubscription.originalTransactionId,
+            updatedAt: now,
+          })
+          .where(eq(subscriptions.id, existingSubscription.id))
+          .returning();
+        subscriptionId = updatedSubscription.id;
+      } else {
+        const [createdSubscription] = await db
+          .insert(subscriptions)
+          .values({
+            userId: req.user.id,
+            platform: payload.platform,
+            productId: payload.productId,
+            originalTransactionId,
+            status,
+            startsAt: now,
+            expiresAt,
+            autoRenew: true,
+            updatedAt: now,
+          })
+          .returning();
+        subscriptionId = createdSubscription.id;
+      }
+
+      await db.insert(subscriptionEvents).values({
+        subscriptionId,
+        userId: req.user.id,
+        eventType: "iap_verify",
+        eventId: req.body?.transactionId ? String(req.body.transactionId) : undefined,
+        payload: req.body ?? {},
+      });
+
+      const updated = await storage.updateUser(req.user.id, {
+        isPremium: status === "active",
+        premiumPlan: payload.productId.includes("annual") ? "annual" : "monthly",
+        premiumActivatedAt: now,
+        premiumExpiresAt: expiresAt,
+      });
+
+      const swipeAllowance = await storage.getSwipeAllowance(req.user.id);
+      res.status(201).json({
+        success: true,
+        premium: updated ? toSafeUser(updated) : null,
+        swipeAllowance,
+      });
+    } catch (error) {
+      if (error instanceof z.ZodError) {
+        return res.status(400).json({ message: "Invalid IAP payload", errors: error.errors });
+      }
+      throw error;
+    }
+  });
+
+  app.post("/api/billing/webhooks/apple", async (req, res) => {
+    if (!isWebhookAuthorized(req, "apple")) {
+      return res.status(401).json({ message: "Invalid webhook signature" });
+    }
+    if (!db) {
+      return res.status(503).json({ message: "DATABASE_URL is required for webhook idempotency" });
+    }
+    const eventId = String(req.body?.eventId || req.body?.notificationUUID || "");
+    if (!eventId) return res.status(400).json({ message: "Missing event id" });
+    const eventType = String(req.body?.eventType || req.body?.notificationType || "unknown");
+    const inserted = await db
+      .insert(webhookEvents)
+      .values({
+        provider: "app_store",
+        eventId,
+        eventType,
+        payload: req.body ?? {},
+        processed: true,
+        processedAt: new Date(),
+      })
+      .onConflictDoNothing({
+        target: [webhookEvents.provider, webhookEvents.eventId],
+      })
+      .returning({ id: webhookEvents.id });
+
+    if (inserted.length === 0) {
+      return res.status(200).json({ success: true, deduped: true });
+    }
+
+    const webhookUserId = Number(req.body?.userId ?? req.body?.appAccountTokenUserId);
+    if (Number.isInteger(webhookUserId) && webhookUserId > 0) {
+      await storage.createNotification({
+        userId: webhookUserId,
+        type: "billing_event",
+        message: "Subscription event processed.",
+      });
+    }
+    res.status(200).json({ success: true });
+  });
+
+  app.post("/api/billing/webhooks/google", async (req, res) => {
+    if (!isWebhookAuthorized(req, "google")) {
+      return res.status(401).json({ message: "Invalid webhook signature" });
+    }
+    if (!db) {
+      return res.status(503).json({ message: "DATABASE_URL is required for webhook idempotency" });
+    }
+    const eventId = String(req.body?.eventId || req.body?.messageId || "");
+    if (!eventId) return res.status(400).json({ message: "Missing event id" });
+    const eventType = String(req.body?.eventType || req.body?.messageType || "unknown");
+    const inserted = await db
+      .insert(webhookEvents)
+      .values({
+        provider: "play_store",
+        eventId,
+        eventType,
+        payload: req.body ?? {},
+        processed: true,
+        processedAt: new Date(),
+      })
+      .onConflictDoNothing({
+        target: [webhookEvents.provider, webhookEvents.eventId],
+      })
+      .returning({ id: webhookEvents.id });
+
+    if (inserted.length === 0) {
+      return res.status(200).json({ success: true, deduped: true });
+    }
+
+    const webhookUserId = Number(req.body?.userId ?? req.body?.obfuscatedExternalAccountId);
+    if (Number.isInteger(webhookUserId) && webhookUserId > 0) {
+      await storage.createNotification({
+        userId: webhookUserId,
+        type: "billing_event",
+        message: "Subscription event processed.",
+      });
+    }
+    res.status(200).json({ success: true });
   });
   
   // Swipes and matches
@@ -117,6 +443,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
     
     try {
       const swiperId = req.user!.id;
+      const swipeAllowance = await storage.getSwipeAllowance(swiperId);
+      if (!swipeAllowance.allowed) {
+        return res.status(429).json({
+          message: "Daily swipe limit reached. Upgrade to Premium for unlimited swipes.",
+          swipeAllowance,
+        });
+      }
+
       const swipeData = insertSwipeSchema.parse({
         ...req.body,
         swiperId,
@@ -138,16 +472,61 @@ export async function registerRoutes(app: Express): Promise<Server> {
           };
           
           match = await storage.createMatch(matchData);
+          const swiper = await storage.getUser(swiperId);
+          await storage.createNotification({
+            userId: swipeData.swipeeId,
+            type: "match",
+            fromUserId: swiperId,
+            message: `${swiper?.fullName ?? "Someone"} matched with you!`,
+          });
+          void sendPushToUsers([swipeData.swipeeId], {
+            title: "New Match",
+            body: `${swiper?.fullName ?? "Someone"} matched with you.`,
+            data: {
+              type: "match",
+              matchId: match.id,
+              fromUserId: swiperId,
+            },
+          });
         }
       }
-      
-      res.json({ swipe, match });
+
+      const updatedSwipeAllowance = await storage.getSwipeAllowance(swiperId);
+      res.json({ swipe, match, swipeAllowance: updatedSwipeAllowance });
     } catch (error) {
       if (error instanceof z.ZodError) {
         return res.status(400).json({ message: "Invalid swipe data", errors: error.errors });
       }
       throw error;
     }
+  });
+
+  app.get("/api/likes/received", async (req, res) => {
+    if (!req.isAuthenticated()) return res.sendStatus(401);
+
+    const userId = req.user!.id;
+    const premium = await storage.getPremiumStatus(userId);
+    if (!premium?.isPremium) {
+      return res.status(403).json({
+        message: "Likes are a Premium feature.",
+      });
+    }
+
+    const likerIds = await storage.getProfilesWhoLikedMe(userId);
+    const users = await Promise.all(
+      likerIds.map(async (likerId) => {
+        const liker = await storage.getUser(likerId);
+        if (!liker) return null;
+        const profile = await storage.getProfile(likerId);
+        return {
+          ...liker,
+          profile,
+          distanceMiles: profile?.distancePreference || Math.floor(Math.random() * 20) + 1,
+        };
+      }),
+    );
+
+    res.json(users.filter(Boolean));
   });
   
   app.get("/api/matches", async (req, res) => {
@@ -161,7 +540,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       matches.map(async (match) => {
         const otherUserId = match.user1Id === userId ? match.user2Id : match.user1Id;
         const otherUser = await storage.getUser(otherUserId);
-        return { ...match, otherUser };
+        return { ...match, otherUser: toSafeUser(otherUser) };
       })
     );
     
@@ -209,6 +588,23 @@ export async function registerRoutes(app: Express): Promise<Server> {
       });
       
       const message = await storage.createMessage(messageData);
+      const sender = await storage.getUser(senderId);
+      await storage.createNotification({
+        userId: receiverId,
+        type: "message",
+        fromUserId: senderId,
+        message: `${sender?.fullName ?? "Someone"} sent you a message`,
+      });
+      void sendPushToUsers([receiverId], {
+        title: "New Message",
+        body: `${sender?.fullName ?? "Someone"}: ${message.content.slice(0, 80)}`,
+        data: {
+          type: "message",
+          matchId,
+          fromUserId: senderId,
+          messageId: message.id,
+        },
+      });
       res.status(201).json(message);
     } catch (error) {
       if (error instanceof z.ZodError) {
@@ -316,6 +712,24 @@ export async function registerRoutes(app: Express): Promise<Server> {
         sender,
       };
 
+      const participantIds = new Set<number>([
+        teeTime.createdBy,
+        ...(teeTime.participants ?? []),
+      ]);
+      participantIds.delete(senderId);
+      if (participantIds.size > 0) {
+        void sendPushToUsers(Array.from(participantIds), {
+          title: "Tee Time Chat",
+          body: `${sender?.fullName ?? "Someone"} sent a tee time message`,
+          data: {
+            type: "tee_time_message",
+            teeTimeId,
+            senderId,
+            messageId: message.id,
+          },
+        });
+      }
+
       console.log('Returning message with user:', messageWithUser);
       res.status(201).json(messageWithUser);
     } catch (error) {
@@ -359,12 +773,40 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
     res.json(teeTimesWithInfo);
   });
+
+  app.get("/api/tee-times/invitations", async (req, res) => {
+    if (!req.isAuthenticated()) return res.sendStatus(401);
+
+    const userId = req.user!.id;
+    const pendingInvitations = await storage.getPendingInvitations(userId);
+    const invitationsWithInfo = await Promise.all(
+      pendingInvitations.map(async (teeTime) => {
+        const course = await storage.getCourse(teeTime.courseId);
+        return { ...teeTime, course };
+      })
+    );
+
+    res.json(invitationsWithInfo);
+  });
   
   app.post("/api/tee-times", async (req, res) => {
     if (!req.isAuthenticated()) return res.sendStatus(401);
 
     try {
-      const createdBy = req.user!.id;
+      const requesterId = req.user!.id;
+      const createdByOverrideRaw = req.body.createdBy;
+      const createdByOverride =
+        typeof createdByOverrideRaw === "number"
+          ? createdByOverrideRaw
+          : typeof createdByOverrideRaw === "string"
+            ? parseInt(createdByOverrideRaw, 10)
+            : NaN;
+      const allowSimulatedCreatorOverride =
+        process.env.NODE_ENV !== "production" &&
+        req.body.simulateIncoming === true &&
+        !Number.isNaN(createdByOverride) &&
+        createdByOverride > 0;
+      const createdBy = allowSimulatedCreatorOverride ? createdByOverride : requesterId;
       // Handle courseId that could be undefined, null, a number, or a numeric string
       const rawCourseId = req.body.courseId;
       const parsedCourseId =
@@ -407,21 +849,164 @@ export async function registerRoutes(app: Express): Promise<Server> {
         });
       }
 
+      const rawParticipants = Array.isArray(req.body.participants) ? req.body.participants : [];
+      const participantIds = rawParticipants
+        .map((participantId: unknown) => {
+          if (typeof participantId === "number") return participantId;
+          if (typeof participantId === "string") return parseInt(participantId, 10);
+          return NaN;
+        })
+        .filter((participantId: number) => !isNaN(participantId));
+
+      const friendIds = Array.isArray(req.body.invitedFriendIds)
+        ? req.body.invitedFriendIds.map((id: unknown) => String(id))
+        : [];
+
+      const rawInvitedParticipants = Array.isArray(req.body.invitedParticipants)
+        ? req.body.invitedParticipants
+        : [];
+
+      const invitedParticipantsFromFriendIds = friendIds.map((id: string) => ({
+        id,
+        name: `Player ${id}`,
+        status: "pending" as const,
+      }));
+
+      const normalizedInvitedParticipants = [
+        ...rawInvitedParticipants,
+        ...invitedParticipantsFromFriendIds,
+      ]
+        .filter((invited: any) => invited && invited.id)
+        .map((invited: any) => ({
+          id: String(invited.id),
+          name: String(invited.name ?? `Player ${String(invited.id)}`),
+          photo: invited.photo,
+          handicap: invited.handicap,
+          skillLevel: invited.skillLevel,
+          status: invited.status ?? "pending",
+        }))
+        .filter(
+          (invited: any, index: number, arr: any[]) =>
+            arr.findIndex((candidate) => String(candidate.id) === String(invited.id)) === index
+        );
+
+      // Invitees should not appear in upcoming until accepted. Keep creator/explicit participants only.
+      const normalizedParticipants = Array.from(
+        new Set([createdBy, ...participantIds])
+      ).filter((participantId) => {
+        return !normalizedInvitedParticipants.some(
+          (invited) => invited.status === "pending" && invited.id === String(participantId)
+        );
+      });
+
       console.log('Creating tee time with courseId:', courseId);
       const teeTimeData = insertTeeTimeSchema.parse({
         courseId: courseId,
         date: new Date(req.body.date),
         status: req.body.status || 'pending',
         createdBy,
-        participants: req.body.participants || [],
-        invitedParticipants: req.body.invitedParticipants || [],
+        participants: normalizedParticipants,
+        invitedParticipants: normalizedInvitedParticipants,
       });
 
       const teeTime = await storage.createTeeTime(teeTimeData);
+      const inviter = await storage.getUser(createdBy);
+      const invitedUserIds = normalizedInvitedParticipants
+        .map((invited: any) => parseInt(String(invited.id), 10))
+        .filter((id: number) => Number.isInteger(id) && id > 0);
+      for (const invitedUserId of invitedUserIds) {
+        await storage.createNotification({
+          userId: invitedUserId,
+          type: "tee_time_invitation",
+          fromUserId: createdBy,
+          message: `${inviter?.fullName ?? "Someone"} invited you to a tee time`,
+        });
+      }
+      if (invitedUserIds.length > 0) {
+        void sendPushToUsers(invitedUserIds, {
+          title: "Tee Time Invitation",
+          body: `${inviter?.fullName ?? "Someone"} invited you to a tee time.`,
+          data: {
+            type: "tee_time_invitation",
+            teeTimeId: teeTime.id,
+            fromUserId: createdBy,
+          },
+        });
+      }
       res.status(201).json(teeTime);
     } catch (error) {
       if (error instanceof z.ZodError) {
         return res.status(400).json({ message: "Invalid tee time data", errors: error.errors });
+      }
+      throw error;
+    }
+  });
+
+  app.post("/api/tee-times/:teeTimeId/invitations/respond", async (req, res) => {
+    if (!req.isAuthenticated()) return res.sendStatus(401);
+
+    const userId = req.user!.id;
+    const teeTimeId = parseInt(req.params.teeTimeId, 10);
+    const actionSchema = z.object({
+      action: z.enum(["accepted", "declined"]),
+    });
+
+    if (isNaN(teeTimeId)) {
+      return res.status(400).json({ message: "Invalid tee time id" });
+    }
+
+    try {
+      const { action } = actionSchema.parse(req.body);
+      const teeTime = await storage.getTeeTime(teeTimeId);
+      if (!teeTime) {
+        return res.status(404).json({ message: "Tee time not found" });
+      }
+
+      const invitedParticipants = (teeTime.invitedParticipants ?? []).map((invited) => ({
+        ...invited,
+        status: invited.status ?? "pending",
+      }));
+      const invitee = invitedParticipants.find(
+        (invited) => invited.id === String(userId)
+      );
+
+      if (!invitee) {
+        return res.status(403).json({ message: "Not authorized to respond to this invitation" });
+      }
+
+      const updated = await storage.respondToTeeTimeInvitation(
+        teeTimeId,
+        String(userId),
+        action
+      );
+
+      if (!updated) {
+        return res.status(404).json({ message: "Invitation not found" });
+      }
+
+      const responder = await storage.getUser(userId);
+      await storage.createNotification({
+        userId: teeTime.createdBy,
+        type: "tee_time_invitation_response",
+        fromUserId: userId,
+        message: `${responder?.fullName ?? "Someone"} ${action} your tee time invitation`,
+      });
+      void sendPushToUsers([teeTime.createdBy], {
+        title: "Tee Time Update",
+        body: `${responder?.fullName ?? "Someone"} ${action} your invitation.`,
+        data: {
+          type: "tee_time_invitation_response",
+          teeTimeId,
+          fromUserId: userId,
+          action,
+        },
+      });
+
+      const course = await storage.getCourse(updated.courseId);
+      res.json({ ...updated, course });
+    } catch (error) {
+      if (error instanceof z.ZodError) {
+        return res.status(400).json({ message: "Invalid invitation response", errors: error.errors });
       }
       throw error;
     }
@@ -442,7 +1027,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
     // Get all participant user details (real database users)
     const participantIds = [teeTime.createdBy, ...(teeTime.participants || [])];
-    const uniqueParticipantIds = [...new Set(participantIds)]; // Remove duplicates
+    const uniqueParticipantIds = Array.from(new Set(participantIds)); // Remove duplicates
 
     const realParticipants = await Promise.all(
       uniqueParticipantIds.map(async (participantId) => {
@@ -491,7 +1076,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         if (post.taggedUserIds && post.taggedUserIds.length > 0) {
           taggedUsers = await Promise.all(
             post.taggedUserIds.map(async (taggedUserId) => {
-              return await storage.getUser(taggedUserId);
+              return toSafeUser(await storage.getUser(taggedUserId));
             })
           );
           taggedUsers = taggedUsers.filter(u => u !== undefined);
@@ -507,7 +1092,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           hasLiked = await storage.hasUserLiked(post.id, req.user!.id);
         }
         
-        return { ...post, user, course, taggedUsers, likeCount, commentCount, hasLiked };
+        return { ...post, user: toSafeUser(user), course, taggedUsers, likeCount, commentCount, hasLiked };
       })
     );
     
@@ -532,7 +1117,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           course = await storage.getCourse(post.courseId);
         }
         
-        return { ...post, user, course };
+        return { ...post, user: toSafeUser(user), course };
       })
     );
     
@@ -557,12 +1142,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const post = await storage.createPost(postData);
       
       // Create notifications for tagged users
-      if (postData.taggedUserIds && postData.taggedUserIds.length > 0) {
+      const taggedUserIds = Array.isArray(postData.taggedUserIds)
+        ? postData.taggedUserIds.filter((id): id is number => typeof id === "number")
+        : [];
+
+      if (taggedUserIds.length > 0) {
         // Verify that all tagged users are friends (have an active match)
         const friends = await storage.getFriends(userId);
         const friendIds = friends.map(f => f.id);
         
-        for (const taggedUserId of postData.taggedUserIds) {
+        for (const taggedUserId of taggedUserIds) {
           // Only create notification if the tagged user is a friend
           if (friendIds.includes(taggedUserId)) {
             await storage.createNotification({
@@ -612,7 +1201,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         let post = undefined;
         
         if (notification.fromUserId) {
-          fromUser = await storage.getUser(notification.fromUserId);
+          fromUser = toSafeUser(await storage.getUser(notification.fromUserId));
         }
         if (notification.postId) {
           post = await storage.getPost(notification.postId);
@@ -705,7 +1294,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     const commentsWithUsers = await Promise.all(
       comments.map(async (comment) => {
         const user = await storage.getUser(comment.userId);
-        return { ...comment, user };
+        return { ...comment, user: toSafeUser(user) };
       })
     );
     
@@ -728,7 +1317,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const comment = await storage.createComment(commentData);
       const user = await storage.getUser(userId);
       
-      res.status(201).json({ ...comment, user });
+      res.status(201).json({ ...comment, user: toSafeUser(user) });
     } catch (error) {
       if (error instanceof z.ZodError) {
         return res.status(400).json({ message: "Invalid comment data", errors: error.errors });

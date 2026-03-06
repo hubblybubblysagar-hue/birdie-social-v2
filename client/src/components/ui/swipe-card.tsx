@@ -185,7 +185,7 @@ export function SwipeCard({ profile, onSwipe, onInfoClick, isActive }: SwipeCard
         </button>
         
         {/* Pro badge */}
-        {profile.handicap !== undefined && profile.handicap <= 10 && (
+        {profile.handicap != null && profile.handicap <= 10 && (
           <div className="absolute top-4 left-4 bg-white/90 backdrop-blur-sm rounded-full px-3 py-1 text-sm font-medium text-primary shadow-lg">
             <Star className="h-4 w-4 inline-block text-yellow-500 mr-1" /> Pro
           </div>
@@ -222,7 +222,7 @@ export function SwipeCard({ profile, onSwipe, onInfoClick, isActive }: SwipeCard
                 {profile.skillLevel}
               </span>
             )}
-            {profile.handicap !== undefined && (
+            {profile.handicap != null && (
               <span className="inline-block bg-white/20 backdrop-blur-sm text-white text-xs px-2.5 py-1 rounded-full">
                 {profile.handicap} Handicap
               </span>

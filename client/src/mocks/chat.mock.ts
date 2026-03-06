@@ -461,7 +461,7 @@ export async function sendMessage(matchId: string, senderId: string, body: strin
 export async function proposeTeeTime(
   matchId: string,
   senderId: string,
-  data: { courseId?: number; courseName: string; date: string; note?: string }
+  data: { courseId?: number; courseName: string; date: string; note?: string; serverTeeTimeId?: number }
 ): Promise<Message> {
   const newMessage: Message = {
     id: generateId(),
@@ -476,6 +476,7 @@ export async function proposeTeeTime(
       courseName: data.courseName,
       date: data.date,
       note: data.note,
+      serverTeeTimeId: data.serverTeeTimeId,
       status: 'pending',
       proposedBy: senderId,
     },

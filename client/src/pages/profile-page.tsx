@@ -7,14 +7,16 @@ import { NotificationSettingsSheet } from '@/components/ui/notification-settings
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { apiRequest, queryClient } from '@/lib/queryClient';
-import { PostWithUserAndCourse } from '@/client/src/types';
+import { PostWithUserAndCourse } from '@/types';
 import { Profile } from '@shared/schema';
 import { useAuth } from '@/hooks/use-auth';
+import { usePremium } from '@/hooks/use-premium';
 import { Settings, Crown } from 'lucide-react';
 import { useToast } from '@/hooks/use-toast';
 
 export default function ProfilePage() {
   const { user, logoutMutation } = useAuth();
+  const { isPremium, premium } = usePremium();
   const { toast } = useToast();
   const [, navigate] = useLocation();
   const [showNotificationSettings, setShowNotificationSettings] = useState(false);
@@ -62,13 +64,17 @@ export default function ProfilePage() {
     }, {} as Record<number, { course: NonNullable<PostWithUserAndCourse['course']>, count: number, bestScore: number }>);
   
   // Get single favorite course (most frequently tagged)
-  const favoriteCourse = Object.values(courseCounts)
+  const favoriteCourse = (Object.values(courseCounts) as Array<{
+    course: NonNullable<PostWithUserAndCourse['course']>;
+    count: number;
+    bestScore: number;
+  }>)
     .sort((a, b) => b.count - a.count)[0] || null;
   
   // Most recent round (latest post with course and score)
   const recentRoundPost = posts
     .filter(post => post.courseId && post.course && post.score)
-    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())[0];
+    .sort((a, b) => new Date(b.createdAt ?? Date.now()).getTime() - new Date(a.createdAt ?? Date.now()).getTime())[0];
   
   const recentRound = recentRoundPost ? {
     courseName: recentRoundPost.course!.name,
@@ -100,7 +106,7 @@ export default function ProfilePage() {
     <div className="min-h-screen bg-gray-50">
       <AppHeader title="Profile" onNotificationsClick={handleNotificationsClick} />
       
-      <div className="pt-16 pb-20">
+      <div className="pt-20 pb-20">
         <div className="relative mb-4">
           <div className="h-36 bg-gradient-to-r from-primary to-secondary"></div>
           <div className="absolute top-24 left-0 right-0 flex justify-center">
@@ -216,7 +222,7 @@ export default function ProfilePage() {
                     </span>
                   </div>
                   <p className="text-xs text-gray-500">
-                    {new Date(recentRound.date).toLocaleDateString()}
+                    {new Date(recentRound.date ?? Date.now()).toLocaleDateString()}
                   </p>
                 </div>
               ) : (
@@ -233,13 +239,19 @@ export default function ProfilePage() {
                     <Crown className="h-5 w-5" />
                   </div>
                   <div>
-                    <h3 className="font-montserrat font-bold text-yellow-600 mb-1">Upgrade to Premium</h3>
-                    <p className="text-sm text-gray-700 mb-3">Get unlimited matches, see who's interested in playing with you, and access exclusive discounts.</p>
+                    <h3 className="font-montserrat font-bold text-yellow-600 mb-1">
+                      {isPremium ? 'Premium Active' : 'Upgrade to Premium'}
+                    </h3>
+                    <p className="text-sm text-gray-700 mb-3">
+                      {isPremium
+                        ? `You have unlimited swipes and premium access${premium?.premiumExpiresAt ? ` until ${new Date(premium.premiumExpiresAt).toLocaleDateString()}` : ''}.`
+                        : "Unlock unlimited swipes, instant connections, advanced filters, and see who's interested in you."}
+                    </p>
                     <Button
                       onClick={() => navigate('/premium')}
                       className="bg-yellow-500 text-white px-4 py-2 rounded-lg font-medium text-sm hover:bg-yellow-600 transition"
                     >
-                      See Benefits
+                      {isPremium ? 'Manage Premium' : 'See Benefits'}
                     </Button>
                   </div>
                 </div>

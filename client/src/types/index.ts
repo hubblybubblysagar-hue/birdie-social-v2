@@ -23,7 +23,6 @@ export interface PostWithUserAndCourse extends Post {
   likeCount?: number;
   commentCount?: number;
   hasLiked?: boolean;
-  imageUrls?: string[];
 }
 
 export interface CommentWithUser extends Comment {

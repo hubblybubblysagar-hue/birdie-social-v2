@@ -21,14 +21,20 @@ export function TeeTimeChat({ teeTime, isOpen, onClose }: TeeTimeChatProps) {
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
   // Fetch messages with manual refetch to reduce flicker
-  const { data: messages = [], isLoading: messagesLoading, isFetching, error: messagesError, refetch } = useQuery<TeeTimeMessageWithUser[]>({
+  const { data: messages = [], isLoading: messagesLoading, refetch } = useQuery<TeeTimeMessageWithUser[]>({
     queryKey: [`/api/tee-times/${teeTime.id}/messages`],
     enabled: isOpen && !!teeTime.id,
     refetchInterval: false, // manual control to avoid flicker
-    keepPreviousData: true, // Prevent flickering during refetch
-    onError: (error) => {
-      console.error('Failed to fetch messages:', error);
-    }
+    queryFn: async (): Promise<TeeTimeMessageWithUser[]> => {
+      const response = await fetch(`/api/tee-times/${teeTime.id}/messages`, {
+        credentials: 'include',
+      });
+      if (!response.ok) {
+        throw new Error(`Failed to fetch messages: ${response.status}`);
+      }
+      return response.json();
+    },
+    placeholderData: (previousData) => previousData,
   });
 
   // Send message mutation with proper typing
@@ -184,7 +190,7 @@ export function TeeTimeChat({ teeTime, isOpen, onClose }: TeeTimeChatProps) {
                         isCurrentUser ? 'text-primary-foreground/70' : 'text-gray-500'
                       }`}
                     >
-                      {new Date(msg.sentAt).toLocaleTimeString([], {
+                      {new Date(msg.sentAt ?? Date.now()).toLocaleTimeString([], {
                         hour: '2-digit',
                         minute: '2-digit'
                       })}

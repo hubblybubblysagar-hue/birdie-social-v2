@@ -29,7 +29,7 @@ function Router() {
   });
   
   const hasCompletedOnboarding = !!profile;
-  const hasPhoneNumber = !!user?.phoneNumber;
+  const isPhoneVerified = !!user?.phoneVerifiedAt || user?.phoneVerificationRequired === false;
 
   // Determine which page to show for the root route
   // Flow: Auth -> Phone Number -> Onboarding -> Home
@@ -37,7 +37,7 @@ function Router() {
     if (hasCompletedOnboarding) {
       return HomePage;
     }
-    if (!hasPhoneNumber) {
+    if (!isPhoneVerified) {
       return PhoneNumberPage;
     }
     return OnboardingPage;

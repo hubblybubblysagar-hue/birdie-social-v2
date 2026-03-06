@@ -4,6 +4,7 @@ export interface PublicProfile {
   age?: number;
   photos: string[];
   occupation?: string;
+  location?: string;
   distanceMiles?: number;
   bio?: string;
   handicap?: number;
@@ -39,6 +40,7 @@ export interface Message {
     courseName: string;
     date: string;
     note?: string;
+    serverTeeTimeId?: number;
     status: 'pending' | 'accepted' | 'declined' | 'countered';
     proposedBy: string;
   };

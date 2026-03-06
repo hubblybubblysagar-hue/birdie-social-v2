@@ -151,6 +151,7 @@ describe('ProfileCard', () => {
     age: 28,
     occupation: 'Software Engineer',
     profilePicture: 'https://example.com/photo.jpg',
+    profileMedia: null,
     skillLevel: 'Intermediate',
     handicap: 15,
     clubMembership: 'Pine Valley',
@@ -278,6 +279,42 @@ describe('ProfileCard', () => {
     expect(screen.getByText('Pine Valley')).toBeInTheDocument();
   });
 
+  it('renders video media and exposes unmute control on active video item', () => {
+    const playSpy = vi
+      .spyOn(HTMLMediaElement.prototype, 'play')
+      .mockImplementation(() => Promise.resolve());
+
+    const profileWithVideo: UserWithProfile = {
+      ...mockProfile,
+      profileMedia: [
+        { url: 'https://example.com/first-image.jpg', type: 'image', order: 0 },
+        { url: 'https://example.com/swing.mp4', type: 'video', order: 1 },
+      ],
+      profilePhotos: null,
+      profilePicture: null,
+    };
+
+    const { container } = render(
+      <ProfileCard
+        profile={profileWithVideo}
+        {...mockHandlers}
+        isActive={true}
+      />
+    );
+
+    const activeCard = container.querySelector('[tabindex="0"]');
+    expect(activeCard).toBeTruthy();
+    if (!activeCard) {
+      playSpy.mockRestore();
+      return;
+    }
+
+    fireEvent.keyDown(activeCard, { key: 'ArrowRight' });
+    expect(screen.getByLabelText('Unmute video')).toBeInTheDocument();
+    expect(playSpy).toHaveBeenCalled();
+    playSpy.mockRestore();
+  });
+
   it('handles missing optional fields gracefully', () => {
     const minimalProfile: UserWithProfile = {
       id: 2,
@@ -285,6 +322,7 @@ describe('ProfileCard', () => {
       email: 'minimal@test.com',
       fullName: 'Jane Smith',
       profilePicture: null,
+      profileMedia: null,
       createdAt: new Date(),
     };
     
@@ -375,6 +413,7 @@ describe('Integration - Text Hierarchy and Spacing', () => {
     age: 28,
     occupation: 'Senior Golf Instructor at Amazing Golf Academy',
     profilePicture: 'https://example.com/photo.jpg',
+    profileMedia: null,
     skillLevel: 'Advanced',
     handicap: 5,
     clubMembership: 'Pine Valley Country Club',
@@ -427,6 +466,7 @@ describe('Accessibility', () => {
       username: 'test',
       email: 'test@test.com',
       fullName: 'Test User',
+      profileMedia: null,
       createdAt: new Date(),
     };
     

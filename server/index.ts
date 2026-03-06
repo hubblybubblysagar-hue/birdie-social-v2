@@ -1,32 +1,72 @@
 import express, { type Request, Response, NextFunction } from "express";
+import cors from "cors";
+import { randomUUID } from "crypto";
 import { registerRoutes } from "./routes";
 import { setupVite, serveStatic, log } from "./vite";
 
 const app = express();
 
-// Add CORS headers for mobile access
-app.use((req, res, next) => {
-  res.header('Access-Control-Allow-Origin', '*');
-  res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS, PATCH');
-  res.header('Access-Control-Allow-Headers', 'Origin, X-Requested-With, Content-Type, Accept, Authorization, X-Requested-With');
-  res.header('Access-Control-Allow-Credentials', 'true');
-  if (req.method === 'OPTIONS') {
-    res.sendStatus(200);
-  } else {
-    next();
-  }
-});
+const allowedOrigins = (process.env.ALLOWED_ORIGINS ?? "http://localhost:5173,http://localhost:5000")
+  .split(",")
+  .map((origin) => origin.trim())
+  .filter(Boolean);
+const mobileAllowedOrigins = (process.env.ALLOWED_MOBILE_ORIGINS ?? "")
+  .split(",")
+  .map((origin) => origin.trim())
+  .filter(Boolean);
+const corsAllowList = [...new Set([...allowedOrigins, ...mobileAllowedOrigins])];
+const isProduction = process.env.NODE_ENV === "production";
+
+function isDevelopmentMobileOrigin(origin: string): boolean {
+  // In local Expo Go / LAN testing, origin is often http://<local-ip>:<port>.
+  // Keep production strict by only allowing this in non-production.
+  return /^(https?:\/\/)(localhost|127\.0\.0\.1|(\d{1,3}\.){3}\d{1,3})(:\d+)?$/i.test(origin);
+}
+
+app.use(
+  cors({
+    origin: (origin: string | undefined, callback: (err: Error | null, allow?: boolean) => void) => {
+      // Native app requests can legitimately omit the Origin header.
+      if (!origin) {
+        callback(null, true);
+        return;
+      }
+      if (corsAllowList.includes(origin)) {
+        callback(null, true);
+        return;
+      }
+      if (!isProduction && isDevelopmentMobileOrigin(origin)) {
+        callback(null, true);
+        return;
+      }
+      callback(new Error("Origin not allowed by CORS"));
+    },
+    credentials: true,
+    methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS", "PATCH"],
+    allowedHeaders: ["Origin", "X-Requested-With", "Content-Type", "Accept", "Authorization"],
+  }),
+);
 
 // Increase request size limits to handle large image uploads
 app.use(express.json({ limit: '100mb' }));
 app.use(express.urlencoded({ extended: false, limit: '100mb' }));
+
+app.get("/api/health", (_req, res) => {
+  res.status(200).json({ ok: true, service: "birdie-social-api" });
+});
 
 // Add request logging to debug size issues
 // Enhanced logging middleware with request size debugging
 app.use((req, res, next) => {
   const start = Date.now();
   const path = req.path;
+  const requestIdHeader = req.headers["x-request-id"];
+  const requestId =
+    typeof requestIdHeader === "string" && requestIdHeader.trim()
+      ? requestIdHeader.trim()
+      : randomUUID();
   let capturedJsonResponse: Record<string, any> | undefined = undefined;
+  res.setHeader("x-request-id", requestId);
 
   // Log request size for debugging
   if (req.headers['content-length']) {
@@ -45,16 +85,17 @@ app.use((req, res, next) => {
   res.on("finish", () => {
     const duration = Date.now() - start;
     if (path.startsWith("/api")) {
-      let logLine = `${req.method} ${path} ${res.statusCode} in ${duration}ms`;
-      if (capturedJsonResponse) {
-        logLine += ` :: ${JSON.stringify(capturedJsonResponse)}`;
+      const event: Record<string, unknown> = {
+        requestId,
+        method: req.method,
+        path,
+        statusCode: res.statusCode,
+        durationMs: duration,
+      };
+      if (capturedJsonResponse && !path.includes("/api/user") && !path.includes("/api/auth")) {
+        event.response = capturedJsonResponse;
       }
-
-      if (logLine.length > 80) {
-        logLine = logLine.slice(0, 79) + "…";
-      }
-
-      log(logLine);
+      log(JSON.stringify(event));
     }
   });
 
@@ -69,7 +110,7 @@ app.use((req, res, next) => {
     const message = err.message || "Internal Server Error";
 
     res.status(status).json({ message });
-    throw err;
+    log(`error ${status}: ${message}`);
   });
 
   // importantly only setup vite in development and after
@@ -84,7 +125,7 @@ app.use((req, res, next) => {
   // ALWAYS serve the app on port 5000
   // this serves both the API and the client.
   // It is the only port that is not firewalled.
-  const port = 5000;
+  const port = Number(process.env.API_PORT ?? 5000);
   // Bind to 0.0.0.0 to allow connections from mobile devices on the same network
   const host = '0.0.0.0';
   server.listen(port, host, () => {

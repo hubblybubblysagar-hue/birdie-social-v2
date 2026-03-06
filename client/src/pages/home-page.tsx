@@ -6,7 +6,6 @@ import { apiRequest, queryClient } from '@/lib/queryClient';
 import { AppHeader } from '@/components/ui/app-header';
 import { BottomNav } from '@/components/ui/bottom-nav';
 import { ProfileCard } from '@/components/ui/profile-card';
-import { DeckProgress } from '@/components/ui/deck-progress';
 import { ActionBar } from '@/components/ui/action-bar';
 import { MatchNotification } from '@/components/ui/match-notification';
 import { ProfileDetailSheet } from '@/components/ui/profile-detail-sheet';
@@ -16,27 +15,18 @@ import { Button } from '@/components/ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useAuth } from '@/hooks/use-auth';
 import { useNotifications } from '@/hooks/use-notifications';
-import { useChatStore } from '@/stores/chatStore';
-import { getMockProfiles } from '@/mocks/chat.mock';
 import { useToast } from '@/hooks/use-toast';
+import { usePremium } from '@/hooks/use-premium';
 import { useLocation } from 'wouter';
 import { Crown, Heart, Lock } from 'lucide-react';
 
-const BIRDIE_PREMIUM_KEY = 'birdie-premium-enabled';
-
 export default function HomePage() {
   const { user } = useAuth();
+  const { isPremium, swipeAllowance } = usePremium();
   const { notifyNewMatch } = useNotifications();
   const { toast } = useToast();
   const [, navigate] = useLocation();
   const [activeTab, setActiveTab] = useState<'feed' | 'likes'>('feed');
-  const [isPremium, setIsPremium] = useState(() => {
-    try {
-      return localStorage.getItem(BIRDIE_PREMIUM_KEY) === 'true';
-    } catch {
-      return false;
-    }
-  });
 
   // Load initial index from localStorage
   const [currentIndex, setCurrentIndex] = useState(() => {
@@ -53,25 +43,6 @@ export default function HomePage() {
   const [selectedProfile, setSelectedProfile] = useState<UserWithProfile | null>(null);
   const [showDetail, setShowDetail] = useState(false);
   const [showNotificationSettings, setShowNotificationSettings] = useState(false);
-  const likesStorageKey = `birdie-liked-profile-ids-${user?.id || 'guest'}`;
-  const [likedProfileIds, setLikedProfileIds] = useState<number[]>([]);
-
-  useEffect(() => {
-    const syncPremiumState = () => {
-      try {
-        setIsPremium(localStorage.getItem(BIRDIE_PREMIUM_KEY) === 'true');
-      } catch {
-        setIsPremium(false);
-      }
-    };
-
-    window.addEventListener('storage', syncPremiumState);
-    window.addEventListener('focus', syncPremiumState);
-    return () => {
-      window.removeEventListener('storage', syncPremiumState);
-      window.removeEventListener('focus', syncPremiumState);
-    };
-  }, []);
 
   // Save currentIndex to localStorage whenever it changes
   useEffect(() => {
@@ -92,57 +63,20 @@ export default function HomePage() {
     }
   });
 
-  // Use mock data for profiles (for demo purposes)
-  const mockProfiles = getMockProfiles();
-  const [allProfiles] = useState<UserWithProfile[]>(mockProfiles.map(profile => ({
-    id: parseInt(profile.id),
-    username: profile.name.toLowerCase().replace(' ', ''),
-    fullName: profile.fullName || profile.name,
-    age: profile.age,
-    profilePicture: profile.profilePicture,
-    profilePhotos: profile.photos,
-    bio: profile.bio,
-    handicap: profile.handicap,
-    skillLevel: profile.skillLevel,
-    occupation: profile.occupation,
-    gender: profile.gender,
-    location: '',
-    clubMembership: profile.clubMembership,
-    distanceMiles: profile.distanceMiles,
-    profile: {
-      preferredCourses: profile.preferredCourses || [],
-      availability: profile.availability || [],
-    },
-  })) as UserWithProfile[]);
+  const { data: allProfiles = [] } = useQuery<UserWithProfile[]>({
+    queryKey: ['/api/profiles'],
+    enabled: !!user,
+  });
 
-  useEffect(() => {
-    try {
-      const saved = localStorage.getItem(likesStorageKey);
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) {
-          setLikedProfileIds(parsed.filter((id): id is number => typeof id === 'number'));
-          return;
-        }
-      }
-    } catch {
-      // Fall back to default likes list if storage is unavailable/corrupt.
-    }
+  const { data: likedProfilesData = [] } = useQuery<UserWithProfile[]>({
+    queryKey: ['/api/likes/received'],
+    enabled: !!user && isPremium,
+  });
 
-    const defaultLikes = allProfiles
-      .filter((profile) => profile.id !== user?.id)
-      .slice(0, 8)
-      .map((profile) => profile.id);
-    setLikedProfileIds(defaultLikes);
-  }, [allProfiles, likesStorageKey, user?.id]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(likesStorageKey, JSON.stringify(likedProfileIds));
-    } catch (error) {
-      console.warn('Failed to save likes to localStorage:', error);
-    }
-  }, [likedProfileIds, likesStorageKey]);
+  const { data: matchesData = [] } = useQuery<Array<{ id: number; user1Id: number; user2Id: number }>>({
+    queryKey: ['/api/matches'],
+    enabled: !!user,
+  });
 
   // Fuzzy matching utility for occupations
   const fuzzyMatchOccupation = (searchTerm: string, occupation: string): boolean => {
@@ -232,55 +166,30 @@ export default function HomePage() {
     }
   }, [profiles.length, currentIndex]);
 
-  // Chat store for mock matches
-  const chatStore = useChatStore(user?.id?.toString() || 'current-user');
   const matchedProfileIds = useMemo(() => {
     return new Set(
-      chatStore.matches.map((match) => {
-        const currentUserId = chatStore.currentUserId;
-        return match.userA === currentUserId ? parseInt(match.userB, 10) : parseInt(match.userA, 10);
+      matchesData.map((match) => {
+        return match.user1Id === user?.id ? match.user2Id : match.user1Id;
       }),
     );
-  }, [chatStore.matches, chatStore.currentUserId]);
+  }, [matchesData, user?.id]);
 
   const likedProfiles = useMemo(() => {
-    return likedProfileIds
-      .map((id) => allProfiles.find((profile) => profile.id === id))
-      .filter((profile): profile is UserWithProfile => !!profile)
-      .filter((profile) => !matchedProfileIds.has(profile.id));
-  }, [allProfiles, likedProfileIds, matchedProfileIds]);
+    return likedProfilesData.filter((profile) => !matchedProfileIds.has(profile.id));
+  }, [likedProfilesData, matchedProfileIds]);
 
   // Swipe mutation (now creates mock matches)
   const swipeMutation = useMutation({
     mutationFn: async (data: { swipeeId: number, direction: 'left' | 'right' }) => {
-      // For demo purposes, always create a mock match on right swipe
-      if (data.direction === 'right') {
-        const profile = profiles.find(p => p.id === data.swipeeId);
-        if (profile) {
-          const mockMatch = await chatStore.ensureMatchForProfile({
-            id: profile.id.toString(),
-            name: profile.fullName || profile.username,
-            age: profile.age ?? undefined,
-            photos: profile.profilePhotos || [profile.profilePicture || ''],
-            occupation: profile.occupation ?? undefined,
-            distanceMiles: profile.distanceMiles,
-            bio: profile.bio ?? undefined,
-            handicap: profile.handicap ?? undefined,
-            skillLevel: profile.skillLevel ?? undefined,
-            profilePicture: profile.profilePicture ?? undefined,
-            fullName: profile.fullName ?? undefined,
-          });
-
-          return { match: mockMatch };
-        }
-      }
-      return { match: null };
+      const res = await apiRequest('POST', '/api/swipe', data);
+      return await res.json();
     },
     onSuccess: (data) => {
       // If match occurred
       if (data.match) {
         // Find the matched user
-        const matchedProfile = profiles.find(profile => profile.id === parseInt(data.match.userB));
+        const otherUserId = data.match.user1Id === user?.id ? data.match.user2Id : data.match.user1Id;
+        const matchedProfile = profiles.find(profile => profile.id === otherUserId);
         if (matchedProfile) {
           setMatchedUser(matchedProfile);
           setShowMatch(true);
@@ -292,23 +201,45 @@ export default function HomePage() {
           );
         }
       }
-      queryClient.invalidateQueries({ queryKey: ['mock-matches'] });
-    }
+      queryClient.invalidateQueries({ queryKey: ['/api/premium/status'] });
+      queryClient.invalidateQueries({ queryKey: ['/api/likes/received'] });
+      queryClient.invalidateQueries({ queryKey: ['/api/matches'] });
+      setCurrentIndex((prevIndex) => {
+        if (prevIndex < profiles.length - 1) {
+          return prevIndex + 1;
+        }
+        return 0;
+      });
+    },
+    onError: (error: Error) => {
+      if (error.message.includes('429')) {
+        toast({
+          title: 'Daily swipe limit reached',
+          description: 'Free users can swipe 10 times per day. Upgrade to Premium for unlimited swipes.',
+        });
+        navigate('/premium');
+        return;
+      }
+      toast({
+        title: 'Swipe failed',
+        description: 'We could not process your swipe. Please try again.',
+      });
+    },
   });
 
   const handleSwipe = (direction: 'left' | 'right', profile: UserWithProfile) => {
+    if (!isPremium && swipeAllowance && !swipeAllowance.allowed) {
+      toast({
+        title: 'Daily swipe limit reached',
+        description: 'You have used your 10 free swipes for today. Upgrade to Premium for unlimited swipes.',
+      });
+      navigate('/premium');
+      return;
+    }
+
     swipeMutation.mutate({
       swipeeId: profile.id,
       direction
-    });
-
-    // Move to next profile
-    setCurrentIndex((prevIndex) => {
-      if (prevIndex < profiles.length - 1) {
-        return prevIndex + 1;
-      }
-      // If we've swiped through all profiles, return to the start
-      return 0;
     });
   };
 
@@ -330,12 +261,29 @@ export default function HomePage() {
   };
 
   const handleSuperLike = () => {
-    // Optional: implement super like functionality
-    // For now, just treat as regular like
+    if (!isPremium) {
+      toast({
+        title: 'Instant Connections is Premium',
+        description: 'Upgrade to Premium to use SuperSwipes.',
+      });
+      navigate('/premium');
+      return;
+    }
+
+    // First pass: super-like uses the same swipe endpoint and UI flow.
     handleLike();
   };
 
   const handleFiltersChange = (newFilters: FilterOptions) => {
+    if (!isPremium && Object.keys(newFilters).length > 0) {
+      toast({
+        title: 'Filters are a Premium feature',
+        description: 'Upgrade to Premium to access match filters.',
+      });
+      navigate('/premium');
+      return;
+    }
+
     setFilters(newFilters);
     // Save filters to localStorage
     try {
@@ -351,6 +299,14 @@ export default function HomePage() {
     setShowNotificationSettings(true);
   };
 
+  const handlePremiumFilterRequest = () => {
+    toast({
+      title: 'Premium required',
+      description: 'Upgrade to Premium to filter your matches.',
+    });
+    navigate('/premium');
+  };
+
   const handleTabChange = (value: string) => {
     const nextTab = value as 'feed' | 'likes';
     setActiveTab(nextTab);
@@ -361,20 +317,6 @@ export default function HomePage() {
       });
     }
   };
-
-  const getPublicProfileFromUser = (profile: UserWithProfile) => ({
-    id: profile.id.toString(),
-    name: profile.fullName || profile.username,
-    age: profile.age ?? undefined,
-    photos: profile.profilePhotos || [profile.profilePicture || ''],
-    occupation: profile.occupation ?? undefined,
-    distanceMiles: profile.distanceMiles,
-    bio: profile.bio ?? undefined,
-    handicap: profile.handicap ?? undefined,
-    skillLevel: profile.skillLevel ?? undefined,
-    profilePicture: profile.profilePicture ?? undefined,
-    fullName: profile.fullName,
-  });
 
   const handleLikeCardClick = (profile: UserWithProfile) => {
     if (!isPremium) {
@@ -397,12 +339,26 @@ export default function HomePage() {
       return;
     }
 
-    const match = await chatStore.ensureMatchForProfile(getPublicProfileFromUser(profile));
-    setLikedProfileIds((prev) => prev.filter((id) => id !== profile.id));
-    setMatchedUser(profile);
-    setShowMatch(true);
-    notifyNewMatch(profile.fullName || profile.username, match.id);
-    queryClient.invalidateQueries({ queryKey: ['mock-matches'] });
+    try {
+      const res = await apiRequest('POST', '/api/swipe', {
+        swipeeId: profile.id,
+        direction: 'right',
+      });
+      const data = await res.json();
+      if (data.match) {
+        setMatchedUser(profile);
+        setShowMatch(true);
+        notifyNewMatch(profile.fullName || profile.username, data.match.id);
+      }
+      queryClient.invalidateQueries({ queryKey: ['/api/likes/received'] });
+      queryClient.invalidateQueries({ queryKey: ['/api/premium/status'] });
+      queryClient.invalidateQueries({ queryKey: ['/api/matches'] });
+    } catch {
+      toast({
+        title: 'Unable to match',
+        description: 'Please try again in a moment.',
+      });
+    }
   };
 
   const hasProfiles = profiles.length > 0;
@@ -410,7 +366,7 @@ export default function HomePage() {
   return (
     <div className="relative min-h-screen bg-gradient-to-br from-gray-50 to-gray-100">
       <AppHeader onNotificationsClick={handleNotificationsClick} />
-      <div className="pt-16 pb-28 px-4">
+      <div className="pt-20 pb-28 px-4">
         <Tabs value={activeTab} onValueChange={handleTabChange} className="w-full">
           <TabsList className="grid w-full max-w-md mx-auto grid-cols-2 mb-4">
             <TabsTrigger value="feed" className="flex items-center gap-2">
@@ -423,15 +379,23 @@ export default function HomePage() {
             </TabsTrigger>
           </TabsList>
 
+          {!isPremium && swipeAllowance && (
+            <div className="max-w-md mx-auto mb-3 rounded-lg border border-yellow-200 bg-yellow-50 px-3 py-2 text-sm text-yellow-900">
+              {swipeAllowance.remaining === 0
+                ? 'You used 10/10 free swipes today. Upgrade to Premium for unlimited swipes.'
+                : `${swipeAllowance.remaining} free swipe${swipeAllowance.remaining === 1 ? '' : 's'} remaining today.`}
+            </div>
+          )}
+
           <TabsContent value="feed">
             {/* Filter button - positioned between header and content */}
             <div className="pb-4">
-              <FilterButton currentFilters={filters} onFiltersChange={handleFiltersChange} />
-            </div>
-
-            {/* Progress indicator - centered column */}
-            <div className="mx-auto w-full max-w-[440px] px-4 pt-2">
-              <DeckProgress total={profiles.length} current={currentIndex} />
+              <FilterButton
+                currentFilters={filters}
+                onFiltersChange={handleFiltersChange}
+                isPremium={isPremium}
+                onPremiumRequired={handlePremiumFilterRequest}
+              />
             </div>
 
             {/* Main swipe interface - shifted down with more space for filter button */}

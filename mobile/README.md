@@ -1,108 +1,83 @@
-# Birdie Social - Mobile App Setup
+# Birdie Social - Mobile (WebView) Deployment
 
-This mobile app uses a WebView to display the web version of Birdie Social in Expo Go.
+This app is a native iOS/Android shell that renders the deployed Birdie Social app in a WebView.
 
-## Prerequisites
+## Architecture
 
-1. **Expo Go** app installed on your phone ([iOS](https://apps.apple.com/app/expo-go/id982107779) | [Android](https://play.google.com/store/apps/details?id=host.exp.exponent))
-2. **Development server** running on your computer
-3. **Same WiFi network** - Both your phone and computer must be on the same WiFi
+- Mobile users install from App Store / Play Store.
+- The mobile shell loads `EXPO_PUBLIC_SERVER_URL`.
+- The backend at that URL serves both client and API.
+- Native layer handles device features (location + push token registration).
 
-## Setup Instructions
+## Environment Variables
 
-### Step 1: Find Your Computer's Local IP Address
+Create `mobile/.env` from `mobile/.env.example`:
 
-**On Windows:**
 ```bash
-ipconfig
-```
-Look for "IPv4 Address" under your active network adapter (usually something like `192.168.1.XXX` or `192.168.0.XXX`)
-
-**On Mac/Linux:**
-```bash
-ifconfig
-```
-Look for "inet" address under your active network interface
-
-### Step 2: Update the Mobile App Configuration
-
-1. Open `mobile/App.tsx`
-2. Find line 27 where it says `return 'http://192.168.12.72:5000';`
-3. Replace `192.168.12.72` with your computer's IP address from Step 1
-
-Example:
-```typescript
-return 'http://192.168.1.100:5000';  // Use YOUR IP here
+EXPO_PUBLIC_SERVER_URL=https://app.birdiesocial.com
+EAS_PROJECT_ID=your-eas-project-id
 ```
 
-### Step 3: Start the Development Server
+For EAS builds, set the same variable in EAS profile env (see `mobile/eas.json`).
 
-From the **root directory** of the project (not the mobile folder):
+## Local Development
+
+1. Start backend/client from repo root:
+
 ```bash
 npm run dev
 ```
 
-This will start the server on `http://0.0.0.0:5000` making it accessible from your mobile device.
+2. Start Expo from `mobile/`:
 
-### Step 4: Start the Expo App
-
-From the **mobile directory**:
 ```bash
-cd mobile
 npm start
 ```
 
-This will show a QR code in your terminal.
+3. Open in Expo Go. In dev, the app auto-detects your LAN host when possible.
 
-### Step 5: Open in Expo Go
+## Push Notifications (Expo + APNs/FCM)
 
-1. Open the **Expo Go** app on your phone
-2. Scan the QR code from the terminal
-3. Wait for the app to load
-4. You should see the Birdie Social web app
+The mobile shell now:
+
+- obtains device push permission
+- retrieves Expo push token (`expo-notifications`)
+- syncs token to backend `POST /api/push-tokens` once web auth token is available
+
+Required platform setup:
+
+- iOS/APNs: configure Apple push key/cert in Expo project credentials
+- Android/FCM: upload Firebase service account key to Expo project credentials
+
+## EAS Build and Submit
+
+From `mobile/`:
+
+```bash
+npm run eas:build:preview
+npm run eas:build:prod
+```
+
+Submit:
+
+```bash
+npm run eas:submit:ios
+npm run eas:submit:android
+```
+
+Before first production build:
+
+1. Replace placeholder bundle/package IDs in `mobile/app.json` if needed.
+2. Set `EAS_PROJECT_ID` (local env and EAS profile env).
+3. Set `EXPO_PUBLIC_SERVER_URL` to your production URL in EAS environment settings.
+4. Validate env quickly: `npm run validate:env`.
 
 ## Troubleshooting
 
-### Blank Screen or "Connection Error"
-
-1. **Check the server is running**: Make sure `npm run dev` is running in the root directory
-2. **Verify the IP address**: The IP in `mobile/App.tsx` must match your computer's current local IP
-3. **Same network**: Both devices must be on the same WiFi network
-4. **Firewall**: Windows Firewall might be blocking port 5000. You may need to allow it
-5. **Check the URL**: The error screen will show what URL it's trying to connect to
-
-### "Unable to Connect to Development Server"
-
-- Try restarting the Expo development server (`npm start` in mobile folder)
-- Make sure you're not using a VPN
-- Try disabling Windows Firewall temporarily to test
-
-### "Network Error" in WebView
-
-- Verify the backend server is accessible by opening `http://YOUR_IP:5000` in your phone's browser
-- If that doesn't work, there's likely a firewall or network issue
-
-## How It Works
-
-The mobile app uses React Native WebView to embed the full web version of Birdie Social. This approach allows you to:
-
-- Use the existing web codebase without modifications
-- Share authentication and state between web and mobile
-- Maintain a single codebase for features
-
-The WebView connects to your development server on port 5000, which serves both the API and the React client.
-
-## Production Notes
-
-For production, you would:
-1. Deploy the web app to a public URL (e.g., `https://birdiesocial.com`)
-2. Update `App.tsx` to point to that URL instead of a local IP
-3. Build a standalone app with `eas build` (Expo Application Services)
-
-## Development Tips
-
-- The app will automatically try to detect your computer's IP from Expo's dev server
-- If that fails, it falls back to the hardcoded IP in the code
-- Loading and error states now show helpful messages
-- The WebView has JavaScript and DOM storage enabled for full functionality
+- `Missing EXPO_PUBLIC_SERVER_URL` in production build:
+  - set env var in EAS profile or EAS dashboard.
+- `Push setup failed` banner:
+  - verify EAS project ID and APNs/FCM credentials.
+- WebView connection error:
+  - verify server URL is live and serving HTTPS.
 
