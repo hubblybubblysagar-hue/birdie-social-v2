@@ -141,11 +141,36 @@ export function setupAuth(app: Express) {
   });
 
   app.post("/api/auth/register", authLimiter, async (req, res) => {
-    if (!supabaseAdmin) {
-      if (!localUiAuthBypassEnabled) {
-        return res.status(500).json({
-          message: "Supabase is not configured (set LOCAL_UI_AUTH_BYPASS=true for local UI testing)",
-        });
+    try {
+      if (!supabaseAdmin) {
+        if (!localUiAuthBypassEnabled) {
+          return res.status(500).json({
+            message: "Supabase is not configured (set LOCAL_UI_AUTH_BYPASS=true for local UI testing)",
+          });
+        }
+
+        const { email, password, fullName, username } = req.body ?? {};
+        if (!email || !password || !fullName || !username) {
+          return res.status(400).json({ message: "Email, password, full name, and username are required" });
+        }
+
+        const existingEmail = await storage.getUserByEmail(email);
+        if (existingEmail) {
+          return res.status(400).json({ message: "Email already exists" });
+        }
+        const existingUsername = await storage.getUserByUsername(username);
+        if (existingUsername) {
+          return res.status(400).json({ message: "Username already exists" });
+        }
+
+        const user = await storage.createUser({
+          email,
+          password,
+          fullName,
+          username,
+        } as any);
+
+        return res.status(201).json(toSafeUser(user));
       }
 
       const { email, password, fullName, username } = req.body ?? {};
@@ -153,56 +178,37 @@ export function setupAuth(app: Express) {
         return res.status(400).json({ message: "Email, password, full name, and username are required" });
       }
 
-      const existingEmail = await storage.getUserByEmail(email);
-      if (existingEmail) {
-        return res.status(400).json({ message: "Email already exists" });
-      }
       const existingUsername = await storage.getUserByUsername(username);
       if (existingUsername) {
         return res.status(400).json({ message: "Username already exists" });
       }
 
-      const user = await storage.createUser({
+      const { data, error } = await supabaseAdmin.auth.admin.createUser({
         email,
         password,
-        fullName,
+        email_confirm: true,
+        user_metadata: { full_name: fullName },
+      });
+
+      if (error || !data.user) {
+        return res.status(400).json({ message: error?.message ?? "Unable to create account" });
+      }
+
+      const user = await storage.createUser({
+        authUserId: data.user.id,
+        email,
         username,
-      } as any);
+        password: "supabase-managed",
+        fullName,
+        phoneNumber: data.user.phone ?? undefined,
+      });
 
-      return res.status(201).json(toSafeUser(user));
+      res.status(201).json(toSafeUser(user));
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Registration failed";
+      console.error("[auth] register error:", message, err instanceof Error ? err.stack : "");
+      res.status(500).json({ message: "Registration failed. Please try again." });
     }
-
-    const { email, password, fullName, username } = req.body ?? {};
-    if (!email || !password || !fullName || !username) {
-      return res.status(400).json({ message: "Email, password, full name, and username are required" });
-    }
-
-    const existingUsername = await storage.getUserByUsername(username);
-    if (existingUsername) {
-      return res.status(400).json({ message: "Username already exists" });
-    }
-
-    const { data, error } = await supabaseAdmin.auth.admin.createUser({
-      email,
-      password,
-      email_confirm: true,
-      user_metadata: { full_name: fullName },
-    });
-
-    if (error || !data.user) {
-      return res.status(400).json({ message: error?.message ?? "Unable to create account" });
-    }
-
-    const user = await storage.createUser({
-      authUserId: data.user.id,
-      email,
-      username,
-      password: "supabase-managed",
-      fullName,
-      phoneNumber: data.user.phone ?? undefined,
-    });
-
-    res.status(201).json(toSafeUser(user));
   });
 
   app.post("/api/auth/login", authLimiter, async (req, res) => {

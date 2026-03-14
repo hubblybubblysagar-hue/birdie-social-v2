@@ -23,6 +23,12 @@ function isDevelopmentMobileOrigin(origin: string): boolean {
   return /^(https?:\/\/)(localhost|127\.0\.0\.1|(\d{1,3}\.){3}\d{1,3})(:\d+)?$/i.test(origin);
 }
 
+function isDevelopmentCloudflareTunnelOrigin(origin: string): boolean {
+  // Cloudflare quick tunnels use random subdomains under trycloudflare.com.
+  // Allow only in non-production so temporary demo links work without manual allowlist edits.
+  return /^https:\/\/[a-z0-9-]+\.trycloudflare\.com$/i.test(origin);
+}
+
 app.use(
   cors({
     origin: (origin: string | undefined, callback: (err: Error | null, allow?: boolean) => void) => {
@@ -36,6 +42,10 @@ app.use(
         return;
       }
       if (!isProduction && isDevelopmentMobileOrigin(origin)) {
+        callback(null, true);
+        return;
+      }
+      if (!isProduction && isDevelopmentCloudflareTunnelOrigin(origin)) {
         callback(null, true);
         return;
       }

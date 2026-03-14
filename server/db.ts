@@ -1,5 +1,5 @@
-import { neon } from "@neondatabase/serverless";
-import { drizzle } from "drizzle-orm/neon-http";
+import { Pool } from "pg";
+import { drizzle } from "drizzle-orm/node-postgres";
 import * as schema from "@shared/schema";
 
 const databaseUrl = process.env.DATABASE_URL;
@@ -18,4 +18,14 @@ if (storageBackendMode === "database" && !databaseUrl) {
 }
 
 const shouldInitializeDb = storageBackendMode !== "memory" && Boolean(databaseUrl);
-export const db = shouldInitializeDb ? drizzle(neon(databaseUrl!), { schema }) : null;
+
+const pool = shouldInitializeDb
+  ? new Pool({
+      connectionString: databaseUrl!,
+      ssl: databaseUrl!.includes("render.com") || databaseUrl!.includes("sslmode=require")
+        ? { rejectUnauthorized: false }
+        : false,
+    })
+  : null;
+
+export const db = pool ? drizzle({ client: pool, schema }) : null;
